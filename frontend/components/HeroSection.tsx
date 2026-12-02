@@ -217,12 +217,12 @@ export default function HeroSection() {
     }
   }, [allCarouselArticles.length, currentSlide]);
 
-  // Auto-play: consistent 5 seconds per slide, resetting cleanly on every manual slide change
+  // Auto-play: consistent 2.5 seconds per slide, resetting cleanly on every manual slide change
   useEffect(() => {
     if (loading || allCarouselArticles.length <= 1 || isHovered) return;
     const timer = setTimeout(() => {
       setCurrentSlide((prev) => (prev >= allCarouselArticles.length - 1 ? 0 : prev + 1));
-    }, 5000);
+    }, 2500);
     return () => clearTimeout(timer);
   }, [currentSlide, allCarouselArticles.length, isHovered, loading]);
 
