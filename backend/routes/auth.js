@@ -15,6 +15,61 @@ function normalizeEmail(email) {
   return email.trim().toLowerCase();
 }
 
+// Account-level lockout protection
+const accountLockouts = new Map();
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_MS = 15 * 60 * 1000;
+
+function checkAccountLockout(email) {
+  const norm = normalizeEmail(email);
+  const rec = accountLockouts.get(norm);
+  if (!rec) return { locked: false, remainingSec: 0 };
+  const now = Date.now();
+  if (rec.lockedUntil > now) {
+    return { locked: true, remainingSec: Math.ceil((rec.lockedUntil - now) / 1000) };
+  }
+  if (rec.lockedUntil > 0 && rec.lockedUntil <= now) {
+    accountLockouts.delete(norm);
+  }
+  return { locked: false, remainingSec: 0 };
+}
+
+function recordFailedLogin(email) {
+  const norm = normalizeEmail(email);
+  const now = Date.now();
+  const rec = accountLockouts.get(norm) || { attempts: 0, lockedUntil: 0, lastAttempt: now };
+  if (now - rec.lastAttempt > LOCKOUT_MS && rec.lockedUntil <= now) {
+    rec.attempts = 0;
+  }
+  rec.attempts += 1;
+  rec.lastAttempt = now;
+  if (rec.attempts >= MAX_FAILED_ATTEMPTS) {
+    rec.lockedUntil = now + LOCKOUT_MS;
+    accountLockouts.set(norm, rec);
+    return { locked: true, remainingSec: Math.ceil(LOCKOUT_MS / 1000) };
+  }
+  accountLockouts.set(norm, rec);
+  return { locked: false, remainingAttempts: Math.max(0, MAX_FAILED_ATTEMPTS - rec.attempts) };
+}
+
+function resetAccountLockout(email) {
+  accountLockouts.delete(normalizeEmail(email));
+}
+
+// In-memory IP rate limiter for auth endpoints
+const ipRateLimit = new Map();
+function checkIpRate(ip, max = 15, windowMs = 15 * 60 * 1000) {
+  const now = Date.now();
+  const rec = ipRateLimit.get(ip);
+  if (!rec || now > rec.resetAt) {
+    ipRateLimit.set(ip, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (rec.count >= max) return false;
+  rec.count += 1;
+  return true;
+}
+
 const SYSTEM_ACCOUNTS = {
   'admin@digitaljournal.com': { pass: (process.env.SYSTEM_ADMIN_PASS || '').split(',').filter(Boolean), name: 'System Administrator', role: 'admin' },
   'admin': { pass: (process.env.SYSTEM_ADMIN_PASS || '').split(',').filter(Boolean), name: 'System Administrator', role: 'admin' },
@@ -29,6 +84,11 @@ const SYSTEM_ACCOUNTS = {
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
+    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+    if (!checkIpRate(String(clientIp), 15, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Too many login attempts from this network. Please wait 15 minutes.' });
+    }
+
     const { email, password } = req.body;
 
     if (!email || !password) {
@@ -37,6 +97,17 @@ router.post('/login', async (req, res) => {
 
     const normalized = normalizeEmail(email);
     const cleanPassword = (password || '').trim();
+
+    // Check account-level lockout
+    const lockout = checkAccountLockout(normalized);
+    if (lockout.locked) {
+      const remainingMins = Math.ceil(lockout.remainingSec / 60);
+      return res.status(423).json({
+        error: `Account temporarily locked due to 5 consecutive failed login attempts. Please wait ${remainingMins} minute(s).`,
+        locked: true,
+        remainingLockoutSeconds: lockout.remainingSec,
+      });
+    }
 
     try {
       const [rows] = await db.query(
@@ -53,6 +124,7 @@ router.post('/login', async (req, res) => {
         }
 
         if (isValid) {
+          resetAccountLockout(normalized);
           const userPayload = {
             id: user.id,
             name: user.name,
@@ -88,6 +160,7 @@ router.post('/login', async (req, res) => {
     // System Seed Account Fallback (e.g. admin@digitaljournal.com / admin123)
     const systemAcc = SYSTEM_ACCOUNTS[normalized];
     if (systemAcc && systemAcc.pass.includes(cleanPassword)) {
+      resetAccountLockout(normalized);
       const fullEmail = normalized.includes('@') ? normalized : `${normalized}@digitaljournal.com`;
       
       const userPayload = {
@@ -118,7 +191,20 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    return res.status(401).json({ error: 'Invalid email or password.' });
+    const failed = recordFailedLogin(normalized);
+    if (failed.locked) {
+      return res.status(423).json({
+        error: 'Account has been temporarily locked for 15 minutes due to 5 consecutive failed login attempts.',
+        locked: true,
+        remainingLockoutSeconds: failed.remainingSec,
+      });
+    }
+
+    const remainingMsg = failed.remainingAttempts > 0
+      ? ` (${failed.remainingAttempts} attempt(s) remaining before temporary lockout)`
+      : '';
+
+    return res.status(401).json({ error: `Invalid email or password.${remainingMsg}` });
   } catch (error) {
     return res.status(500).json({ error: error.message || 'Internal server error' });
   }
@@ -160,7 +246,7 @@ router.post('/register', async (req, res) => {
         return res.status(409).json({ error: 'An account with this email already exists. Please log in instead.' });
       }
 
-      const passwordHash = await bcrypt.hash(password, 10);
+      const passwordHash = await bcrypt.hash(password, 12);
       const userRole = 'reader';
 
       const [result] = await db.query(
@@ -330,8 +416,32 @@ router.post('/google', async (req, res) => {
 });
 
 // POST /api/auth/forgot-password
+const forgotPasswordAttempts = new Map();
+function checkForgotPasswordRateLimit(ip) {
+  const now = Date.now();
+  const entry = forgotPasswordAttempts.get(ip);
+  if (!entry) {
+    forgotPasswordAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (now > entry.resetAt) {
+    forgotPasswordAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 5) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
 router.post('/forgot-password', async (req, res) => {
   try {
+    const clientIp = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+    if (!checkForgotPasswordRateLimit(clientIp)) {
+      return res.status(429).json({ error: 'Too many password reset requests from this IP. Please wait 15 minutes.' });
+    }
+
     const { email } = req.body;
     if (!email) return res.status(400).json({ error: 'Email address is required' });
 
@@ -349,6 +459,9 @@ router.post('/forgot-password', async (req, res) => {
       if (sendPasswordResetEmail) {
         await sendPasswordResetEmail(normalized, resetUrl);
       }
+    } else {
+      // Mitigate timing attack with simulated processing delay
+      await new Promise(r => setTimeout(r, 150 + Math.random() * 100));
     }
 
     return res.json(genericRes);
@@ -370,7 +483,7 @@ router.post('/reset-password', async (req, res) => {
     }
 
     const user = rows[0];
-    const passwordHash = await bcrypt.hash(newPassword, 10);
+    const passwordHash = await bcrypt.hash(newPassword, 12);
     await db.query('UPDATE users SET password_hash = ?, reset_token = NULL, reset_token_expires = NULL WHERE id = ?', [passwordHash, user.id]);
 
     return res.json({ success: true, message: 'Your password has been successfully reset.' });

@@ -730,9 +730,21 @@ export async function saveArticleToServer(article: ArticleItem): Promise<Article
   try {
     const res = await fetch("/api/articles", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: getClientAuthHeaders({ "Content-Type": "application/json" }),
+      credentials: "include",
       body: JSON.stringify(articleWithTimestamps)
     });
+    if (!res.ok) {
+      let errData: any = null;
+      try {
+        errData = await res.json();
+      } catch {}
+      if (res.status === 403 && errData?.accountOnHold) {
+        // Revert optimistic cache insertion
+        setCachedArticles(cached, true);
+        throw new Error(errData.error || "Your contributor account is on hold and cannot submit articles.");
+      }
+    }
     if (res.ok) {
       let data: any = null;
       try {
@@ -789,7 +801,10 @@ export async function saveArticleToServer(article: ArticleItem): Promise<Article
         return mergedList;
       }
     }
-  } catch (e) {
+  } catch (e: any) {
+    if (e?.message && e.message.toLowerCase().includes("hold")) {
+      throw e;
+    }
     console.error("[articlesSync] Error saving article to server:", e);
   }
 
@@ -1002,7 +1017,9 @@ export function useLiveArticles() {
       const local = getCachedArticles();
       if (local && local.length > 0) {
         setArticles(local);
-        setLoading(false);
+        // Do NOT set loading = false with stale localStorage on reload.
+        // Keeping loading = true preserves the skeleton loader until the fresh server
+        // articles arrive in ~30ms, preventing any flash of stale or outdated data.
       }
     }
 

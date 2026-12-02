@@ -62,6 +62,15 @@
   font-family: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif !important;
 }
 
+/* ARTICLE BODY PARAGRAPH FONT SIZE */
+.article-body-poppins p,
+.article-body-poppins li,
+.prose.article-body-poppins p,
+.prose.article-body-poppins li {
+  font-size: 15px !important;
+  line-height: 1.8 !important;
+}
+
 .article-body-poppins a,
 .article-content-editor a,
 .prose a {

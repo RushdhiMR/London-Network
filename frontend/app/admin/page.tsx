@@ -109,6 +109,10 @@ interface WorkspaceUser {
   is_default_admin?: boolean | number;
   joinedDate?: string;
   status?: string;
+  writerType?: string;
+  accountStatus?: string;
+  holdReason?: string | null;
+  weeklySubmitted?: number;
   city?: string;
   country?: string;
   location?: string;
@@ -729,11 +733,14 @@ export default function AdminDashboardPage() {
   const [newUserEmail, setNewUserEmail] = useState("");
   const [newUserPassword, setNewUserPassword] = useState("");
   const [newUserRole, setNewUserRole] = useState<"ADMIN" | "WRITER" | "READER">("WRITER");
+  const [newUserWriterType, setNewUserWriterType] = useState<"Staff" | "Contributor">("Staff");
 
   const [editUserName, setEditUserName] = useState("");
   const [editUserEmail, setEditUserEmail] = useState("");
   const [editUserPassword, setEditUserPassword] = useState("");
   const [editUserRole, setEditUserRole] = useState<"ADMIN" | "WRITER" | "READER">("WRITER");
+  const [editUserWriterType, setEditUserWriterType] = useState<"Staff" | "Contributor">("Staff");
+  const [editUserAccountStatus, setEditUserAccountStatus] = useState<"Active" | "Hold">("Active");
   const [editUserExpertise, setEditUserExpertise] = useState<string[]>([]);
   const [editUserRatings, setEditUserRatings] = useState<Record<string, number>>({});
 
@@ -2074,7 +2081,11 @@ export default function AdminDashboardPage() {
             role: (u.role || "reader").toUpperCase() as "ADMIN" | "WRITER" | "READER",
             isDefaultAdmin: Boolean(allowedDefaultAdmins.includes(cleanEmail) || u.is_default_admin === 1 || u.is_default_admin === true),
             joinedDate: u.created_at ? new Date(u.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "Aug 2026",
-            status: "Active"
+            status: u.accountStatus === "Hold" ? "On Hold" : "Active",
+            writerType: u.writerType || "Staff",
+            accountStatus: u.accountStatus || "Active",
+            holdReason: u.holdReason || null,
+            weeklySubmitted: u.weeklySubmitted ?? 0,
           });
         });
 
@@ -3623,6 +3634,7 @@ export default function AdminDashboardPage() {
           email: emailNorm,
           password: newUserPassword.trim() || "digitaljournal123",
           role: newUserRole.toLowerCase(),
+          ...(newUserRole === "WRITER" ? { writerType: newUserWriterType } : {}),
         }),
       });
 
@@ -3668,6 +3680,7 @@ export default function AdminDashboardPage() {
     setNewUserEmail("");
     setNewUserPassword("");
     setNewUserRole("WRITER");
+    setNewUserWriterType("Staff");
     setIsAddUserModalOpen(true);
   };
 
@@ -3781,6 +3794,8 @@ export default function AdminDashboardPage() {
     setEditUserEmail(user.email);
     setEditUserPassword("");
     setEditUserRole(user.role);
+    setEditUserWriterType(user.writerType === "Contributor" ? "Contributor" : "Staff");
+    setEditUserAccountStatus(user.accountStatus === "Hold" ? "Hold" : "Active");
     setIsEditUserModalOpen(true);
   };
 
@@ -3826,6 +3841,12 @@ export default function AdminDashboardPage() {
           name: newName,
           email: newEmail,
           role: newRole.toLowerCase(),
+          ...(newRole === "WRITER"
+            ? {
+                writerType: editUserWriterType,
+                accountStatus: editUserWriterType === "Staff" ? "Active" : editUserAccountStatus,
+              }
+            : { accountStatus: "Active" }),
           ...(newPassword ? { password: newPassword } : {}),
           expertise: editUserExpertise,
           expertiseRatings: editUserRatings,
@@ -3944,6 +3965,13 @@ export default function AdminDashboardPage() {
             name: newName,
             email: newEmail,
             role: newRole as "ADMIN" | "WRITER" | "READER",
+            ...(newRole === "WRITER"
+              ? {
+                  writerType: editUserWriterType,
+                  accountStatus: editUserWriterType === "Staff" ? "Active" : editUserAccountStatus,
+                  status: editUserWriterType === "Staff" || editUserAccountStatus !== "Hold" ? "Active" : "On Hold",
+                }
+              : { accountStatus: "Active", status: "Active" }),
             expertise: editUserExpertise,
             expertiseRatings: editUserRatings,
             expertise_ratings: editUserRatings,
@@ -3960,6 +3988,88 @@ export default function AdminDashboardPage() {
     } catch (err: any) {
       console.error("Update user API error:", err);
       alert(err.message || "Failed to update user");
+    }
+  };
+
+  const handleQuickWriterTypeChange = async (user: WorkspaceUser, nextType: "Staff" | "Contributor") => {
+    try {
+      const res = await fetch("/api/admin/users", {
+        method: "PUT",
+        headers: getAdminHeaders({
+          "Content-Type": "application/json",
+        }),
+        credentials: "include",
+        body: JSON.stringify({
+          id: user.id,
+          originalEmail: (user.email || "").toLowerCase().trim(),
+          role: "writer",
+          writerType: nextType,
+          ...(nextType === "Staff" ? { accountStatus: "Active" } : {}),
+        }),
+      });
+
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(resData.error || "Failed to update author account type.");
+        return;
+      }
+
+      setWorkspaceUsers(prev => prev.map(u => {
+        if (u.id === user.id || (u.email || "").toLowerCase().trim() === (user.email || "").toLowerCase().trim()) {
+          return {
+            ...u,
+            role: "WRITER",
+            writerType: nextType,
+            accountStatus: nextType === "Staff" ? "Active" : u.accountStatus,
+            status: nextType === "Staff" ? "Active" : u.status,
+            holdReason: nextType === "Staff" ? null : u.holdReason,
+          };
+        }
+        return u;
+      }));
+
+      showNotification(`✓ ${user.name} now has ${nextType === "Contributor" ? "CONTRIBUTOR" : "STAFF WRITER"} access!`);
+    } catch (err: any) {
+      alert(err?.message || "Failed to update author account type.");
+    }
+  };
+
+  const handleReleaseContributorHold = async (user: WorkspaceUser) => {
+    try {
+      const res = await fetch("/api/admin/users", {
+        method: "PUT",
+        headers: getAdminHeaders({
+          "Content-Type": "application/json",
+        }),
+        credentials: "include",
+        body: JSON.stringify({
+          id: user.id,
+          originalEmail: (user.email || "").toLowerCase().trim(),
+          accountStatus: "Active",
+        }),
+      });
+
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(resData.error || "Failed to release contributor hold.");
+        return;
+      }
+
+      setWorkspaceUsers(prev => prev.map(u => {
+        if (u.id === user.id || (u.email || "").toLowerCase().trim() === (user.email || "").toLowerCase().trim()) {
+          return {
+            ...u,
+            accountStatus: "Active",
+            status: "Active",
+            holdReason: null,
+          };
+        }
+        return u;
+      }));
+
+      showNotification(`✓ Hold released for ${user.name}. Contributor access restored!`);
+    } catch (err: any) {
+      alert(err?.message || "Failed to release contributor hold.");
     }
   };
 
@@ -6301,21 +6411,59 @@ export default function AdminDashboardPage() {
 
                                 {/* WORKSPACE ROLE */}
                                 <td className="py-4 px-6 whitespace-nowrap">
-                                  {user.role === "WRITER" && (
-                                    <span className="border border-blue-300 bg-blue-50 text-blue-700 text-[10px] font-extrabold px-3.5 py-1 rounded-full font-mono uppercase tracking-wider">
-                                      WRITER
-                                    </span>
-                                  )}
-                                  {user.role === "ADMIN" && (
-                                    <span className="border border-rose-300 bg-rose-50 text-rose-700 text-[10px] font-extrabold px-3.5 py-1 rounded-full font-mono uppercase tracking-wider">
-                                      ADMIN
-                                    </span>
-                                  )}
-                                  {user.role === "READER" && (
-                                    <span className="border border-emerald-300 bg-emerald-50 text-emerald-700 text-[10px] font-extrabold px-3.5 py-1 rounded-full font-mono uppercase tracking-wider">
-                                      READER
-                                    </span>
-                                  )}
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    {user.role === "WRITER" && (
+                                      <>
+                                        {canEdit ? (
+                                          <select
+                                            aria-label={`Author access type for ${user.name}`}
+                                            value={user.writerType === "Contributor" ? "Contributor" : "Staff"}
+                                            onChange={(e) => handleQuickWriterTypeChange(user, e.target.value as "Staff" | "Contributor")}
+                                            title="Switch between Staff Writer and Contributor access"
+                                            className={`border text-[10px] font-extrabold px-3 py-1 rounded-sm font-mono uppercase tracking-wider cursor-pointer focus:outline-none transition-colors ${
+                                              user.writerType === "Contributor"
+                                                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/80"
+                                                : "border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200/80"
+                                            }`}
+                                          >
+                                            <option value="Staff">STAFF WRITER</option>
+                                            <option value="Contributor">CONTRIBUTOR</option>
+                                          </select>
+                                        ) : (
+                                          <span
+                                            className={`border text-[10px] font-extrabold px-3 py-1 rounded-sm font-mono uppercase tracking-wider ${
+                                              user.writerType === "Contributor"
+                                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                                : "border-slate-300 bg-slate-100 text-slate-800"
+                                            }`}
+                                          >
+                                            {user.writerType === "Contributor" ? "CONTRIBUTOR" : "STAFF WRITER"}
+                                          </span>
+                                        )}
+
+                                        {user.writerType === "Contributor" && user.accountStatus === "Hold" && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleReleaseContributorHold(user)}
+                                            title={user.holdReason || "Click to release hold and restore article submission access"}
+                                            className="border border-rose-300 bg-rose-100 hover:bg-rose-200 text-rose-800 text-[10px] font-extrabold px-2.5 py-1 rounded-sm font-mono uppercase tracking-wider cursor-pointer transition-colors"
+                                          >
+                                            ON HOLD • RELEASE
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+                                    {user.role === "ADMIN" && (
+                                      <span className="border border-rose-300 bg-rose-50 text-rose-700 text-[10px] font-extrabold px-3.5 py-1 rounded-full font-mono uppercase tracking-wider">
+                                        ADMIN
+                                      </span>
+                                    )}
+                                    {user.role === "READER" && (
+                                      <span className="border border-emerald-300 bg-emerald-50 text-emerald-700 text-[10px] font-extrabold px-3.5 py-1 rounded-full font-mono uppercase tracking-wider">
+                                        READER
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
 
                                 {/* ACTIONS */}
@@ -8593,6 +8741,20 @@ export default function AdminDashboardPage() {
                 )}
               </div>
 
+              {newUserRole === "WRITER" && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Author Account Type</label>
+                  <select
+                    value={newUserWriterType}
+                    onChange={(e) => setNewUserWriterType(e.target.value as "Staff" | "Contributor")}
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-[#D31220]"
+                  >
+                    <option value="Staff">STAFF WRITER (Can submit anytime • Never suspended)</option>
+                    <option value="Contributor">CONTRIBUTOR (Must submit 5 articles/week or Hold)</option>
+                  </select>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
@@ -8680,6 +8842,40 @@ export default function AdminDashboardPage() {
 
                 )}
               </div>
+
+              {editUserRole === "WRITER" && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Author Account Type</label>
+                    <select
+                      value={editUserWriterType}
+                      onChange={(e) => {
+                        const val = e.target.value as "Staff" | "Contributor";
+                        setEditUserWriterType(val);
+                        if (val === "Staff") setEditUserAccountStatus("Active");
+                      }}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-[#D31220]"
+                    >
+                      <option value="Staff">STAFF WRITER (Submit anytime • Never suspended)</option>
+                      <option value="Contributor">CONTRIBUTOR (5 articles/week required)</option>
+                    </select>
+                  </div>
+
+                  {editUserWriterType === "Contributor" && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Contributor Submission Status</label>
+                      <select
+                        value={editUserAccountStatus}
+                        onChange={(e) => setEditUserAccountStatus(e.target.value as "Active" | "Hold")}
+                        className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-[#D31220]"
+                      >
+                        <option value="Active">Active (Allowed to submit articles)</option>
+                        <option value="Hold">On Hold (Cannot submit articles)</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button

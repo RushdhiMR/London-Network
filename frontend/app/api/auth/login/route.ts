@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { normalizeEmail, comparePassword, setAuthCookie } from '@/lib/auth';
 import { DB } from '@/lib/db';
-import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
+import { checkRateLimit, getClientIp, checkAccountLockout, recordFailedLogin, resetAccountLockout } from '@/lib/rateLimit';
+import { readArticlesStore } from '@/lib/serverArticlesStore';
+import { evaluateContributorAccountStatus } from '@/lib/userProfiles';
 
 export async function POST(request: Request) {
   try {
@@ -10,7 +12,7 @@ export async function POST(request: Request) {
     if (!rateCheck.allowed) {
       const waitMinutes = Math.ceil(rateCheck.resetInMs / 60000);
       return NextResponse.json(
-        { error: `Too many login attempts. Please wait ${waitMinutes} minute(s) before trying again.` },
+        { error: `Too many login attempts from this network. Please wait ${waitMinutes} minute(s) before trying again.` },
         { status: 429 }
       );
     }
@@ -28,6 +30,20 @@ export async function POST(request: Request) {
     const normalized = normalizeEmail(email);
     const cleanPassword = password.trim();
 
+    // Check account-level lockout (5 consecutive failed attempts)
+    const lockout = checkAccountLockout(normalized);
+    if (lockout.locked) {
+      const remainingMins = Math.ceil(lockout.remainingLockoutSeconds / 60);
+      return NextResponse.json(
+        {
+          error: `Account temporarily locked due to 5 consecutive failed login attempts. Please wait ${remainingMins} minute(s) before trying again.`,
+          locked: true,
+          remainingLockoutSeconds: lockout.remainingLockoutSeconds,
+        },
+        { status: 423 }
+      );
+    }
+
     // 1. Check if user was deleted/revoked by administrator in database
     const isDeleted = await DB.isEmailDeleted(normalized);
     if (isDeleted) {
@@ -44,6 +60,21 @@ export async function POST(request: Request) {
       const isValid = await comparePassword(cleanPassword, user.password_hash);
 
       if (isValid) {
+        // Reset failed attempt counter on successful login
+        resetAccountLockout(normalized);
+
+        const articles = await readArticlesStore().catch(() => []);
+        const quotaStatus = evaluateContributorAccountStatus(user, articles);
+        if (quotaStatus.isContributor && quotaStatus.isOnHold && (user as any).accountStatus !== 'Hold') {
+          try {
+            await DB.updateUser(user.id, {
+              accountStatus: 'Hold',
+              holdReason: quotaStatus.holdReason,
+              holdAt: new Date().toISOString(),
+            }, user.email);
+          } catch {}
+        }
+
         const userPayload = {
           id: user.id,
           name: user.name,
@@ -53,7 +84,11 @@ export async function POST(request: Request) {
           avatar: (user as any).avatar,
           bio: (user as any).bio,
           title: (user as any).title,
-          writerType: (user as any).writerType || (user as any).writer_type || "Staff",
+          writerType: quotaStatus.accountType,
+          accountStatus: quotaStatus.accountStatus,
+          holdReason: quotaStatus.holdReason,
+          weeklySubmitted: quotaStatus.weeklySubmitted,
+          weeklyRequired: quotaStatus.weeklyRequired,
           quote: (user as any).quote,
           yearsOfExperience: (user as any).yearsOfExperience ?? (user as any).years_of_experience,
           coverageAreas: (user as any).coverageAreas ?? (user as any).coverage_areas,
@@ -75,8 +110,25 @@ export async function POST(request: Request) {
       }
     }
 
+    // Record failed attempt and compute remaining attempts
+    const failedResult = recordFailedLogin(normalized);
+    if (failedResult.locked) {
+      return NextResponse.json(
+        {
+          error: `Account has been locked for 15 minutes due to 5 consecutive failed login attempts.`,
+          locked: true,
+          remainingLockoutSeconds: failedResult.remainingLockoutSeconds,
+        },
+        { status: 423 }
+      );
+    }
+
+    const remainingMsg = failedResult.remainingAttempts > 0
+      ? ` (${failedResult.remainingAttempts} attempt(s) remaining before temporary lockout)`
+      : '';
+
     return NextResponse.json(
-      { error: 'Invalid email or password.' },
+      { error: `Invalid email or password.${remainingMsg}` },
       { status: 401 }
     );
   } catch (error: any) {

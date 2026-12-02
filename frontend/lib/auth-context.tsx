@@ -12,6 +12,12 @@ export interface User {
   bio?: string;
   title?: string;
   writerType?: string;
+  accountStatus?: string;
+  holdReason?: string | null;
+  weeklySubmitted?: number;
+  weeklyRequired?: number;
+  holdReleasedAt?: string | null;
+  contributorSince?: string | null;
   quote?: string;
   awards?: any[];
   memberships?: any[];
@@ -117,6 +123,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             avatar: data.user.avatar,
             bio: data.user.bio,
             writerType: data.user.writerType || data.user.writer_type || "Staff",
+            accountStatus: data.user.accountStatus || "Active",
+            holdReason: data.user.holdReason || null,
+            weeklySubmitted: data.user.weeklySubmitted,
+            weeklyRequired: data.user.weeklyRequired,
+            holdReleasedAt: data.user.holdReleasedAt || null,
+            contributorSince: data.user.contributorSince || null,
           };
 
           // Save refreshed user to this tab's session

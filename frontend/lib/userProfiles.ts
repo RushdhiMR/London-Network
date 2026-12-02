@@ -6,6 +6,11 @@ export interface UserProfileData {
   role?: string;
   title?: string;
   writerType?: string;
+  accountStatus?: string;
+  holdReason?: string | null;
+  holdAt?: string | null;
+  holdReleasedAt?: string | null;
+  contributorSince?: string | null;
   linkedin?: string;
   quote?: string;
   [key: string]: any;
@@ -677,4 +682,224 @@ export function safeSaveBookmarksToStorage(key: string, list: any[]): boolean {
       }
     }
   }
+}
+
+
+export interface ContributorCountdown {
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  totalMs: number;
+}
+
+export interface ContributorAccountStatusResult {
+  accountType: "Staff" | "Contributor";
+  isContributor: boolean;
+  isOnHold: boolean;
+  accountStatus: "Active" | "Hold";
+  holdReason: string | null;
+  weeklySubmitted: number;
+  weeklyRequired: number;
+  remainingWeekly: number;
+  prevWeekSubmitted: number;
+  countdown: ContributorCountdown;
+  weekStartIso: string;
+  weekEndIso: string;
+}
+
+export const CONTRIBUTOR_WEEKLY_REQUIRED = 5;
+
+export function getWeeklyWindow(now: Date = new Date()) {
+  const dayOfWeek = now.getDay();
+  const diffToMonday = (dayOfWeek + 6) % 7;
+
+  const weekStart = new Date(now);
+  weekStart.setDate(now.getDate() - diffToMonday);
+  weekStart.setHours(0, 0, 0, 0);
+
+  const weekEnd = new Date(weekStart);
+  weekEnd.setDate(weekStart.getDate() + 6);
+  weekEnd.setHours(23, 59, 59, 999);
+
+  const prevWeekStart = new Date(weekStart);
+  prevWeekStart.setDate(weekStart.getDate() - 7);
+  prevWeekStart.setHours(0, 0, 0, 0);
+
+  const prevWeekEnd = new Date(weekStart.getTime() - 1);
+
+  const diffMs = Math.max(0, weekEnd.getTime() - now.getTime());
+  const countdown: ContributorCountdown = {
+    days: Math.floor(diffMs / (1000 * 60 * 60 * 24)),
+    hours: Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60)),
+    minutes: Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60)),
+    seconds: Math.floor((diffMs % (1000 * 60)) / 1000),
+    totalMs: diffMs,
+  };
+
+  return { weekStart, weekEnd, prevWeekStart, prevWeekEnd, countdown };
+}
+
+export function isArticleOwnedByUser(post: any, user: { email?: string | null; name?: string | null }): boolean {
+  if (!post || !user) return false;
+  const userEmail = (user.email || "").trim().toLowerCase();
+  const userName = (user.name || "").trim().toLowerCase();
+  if (!userEmail && !userName) return false;
+
+  const postEmail = (post.authorEmail || post.author_email || "").trim().toLowerCase();
+  const postName = (post.authorName || post.author_name || post.author || "").trim().toLowerCase();
+
+  if (userEmail && postEmail && userEmail === postEmail) return true;
+
+  if (userName && postName) {
+    if (userName === postName) return true;
+    const cleanU = userName.replace(/[^a-z0-9]/g, "");
+    const cleanP = postName.replace(/[^a-z0-9]/g, "");
+    if (cleanU && cleanP && (cleanU === cleanP || cleanU.includes(cleanP) || cleanP.includes(cleanU))) return true;
+  }
+
+  if (userEmail && postEmail) {
+    const uPrefix = userEmail.split("@")[0].replace(/[^a-z0-9]/g, "");
+    const pPrefix = postEmail.split("@")[0].replace(/[^a-z0-9]/g, "");
+    if (uPrefix && pPrefix && uPrefix === pPrefix) return true;
+  }
+
+  if (userName && postEmail) {
+    const pPrefix = postEmail.split("@")[0].replace(/[^a-z0-9]/g, "");
+    const cleanU = userName.replace(/[^a-z0-9]/g, "");
+    if (cleanU && pPrefix && cleanU === pPrefix) return true;
+  }
+
+  const isMubaUser = userEmail === "rura@gmail.com" || userName.includes("muba");
+  const isMubaPost = postEmail === "rura@gmail.com" || postName.includes("muba");
+  if (isMubaUser && isMubaPost) return true;
+
+  const isRoomiUser = userEmail.includes("roomi") || userName.includes("roomi");
+  const isRoomiPost = postEmail.includes("roomi") || postName.includes("roomi");
+  if (isRoomiUser && isRoomiPost) return true;
+
+  const isRushdhiUser = userEmail.includes("rushdhi") || userName.includes("rushdhi");
+  const isRushdhiPost = postEmail.includes("rushdhi") || postName.includes("rushdhi");
+  if (isRushdhiUser && isRushdhiPost) return true;
+
+  return false;
+}
+
+/**
+ * Evaluates Author Account Type ("Staff" vs "Contributor"):
+ * - Staff: Can submit articles anytime. Account never gets suspended or placed on hold.
+ * - Contributor: Must submit 5 articles per week (Mon-Sun). If they fail, account goes On Hold
+ *   and they cannot submit articles until an admin releases the hold.
+ */
+export function evaluateContributorAccountStatus(
+  user: any,
+  articles: any[],
+  now: Date = new Date()
+): ContributorAccountStatusResult {
+  const { weekStart, weekEnd, prevWeekStart, prevWeekEnd, countdown } = getWeeklyWindow(now);
+
+  const role = String(user?.role || "").toLowerCase().trim();
+  const rawType = String(user?.writerType || user?.writer_type || "Staff").trim();
+  const isContributor = rawType.toLowerCase() === "contributor" && role !== "admin" && role !== "co-admin";
+
+  if (!isContributor) {
+    return {
+      accountType: "Staff",
+      isContributor: false,
+      isOnHold: false,
+      accountStatus: "Active",
+      holdReason: null,
+      weeklySubmitted: 0,
+      weeklyRequired: CONTRIBUTOR_WEEKLY_REQUIRED,
+      remainingWeekly: 0,
+      prevWeekSubmitted: 0,
+      countdown,
+      weekStartIso: weekStart.toISOString(),
+      weekEndIso: weekEnd.toISOString(),
+    };
+  }
+
+  const countableArticles = (Array.isArray(articles) ? articles : []).filter((p: any) => {
+    if (!p || !isArticleOwnedByUser(p, user)) return false;
+    const st = String(p.status || "").toLowerCase().trim();
+    return (
+      st === "published" ||
+      st === "approved" ||
+      st.includes("pending") ||
+      st.includes("review") ||
+      st.includes("submitted")
+    );
+  });
+
+  const parseArticleDate = (p: any): Date | null => {
+    const raw = p.created_at || p.createdAt || p.date || p.published_at || p.publishedAt;
+    if (!raw) return null;
+    const d = new Date(raw);
+    return isNaN(d.getTime()) ? null : d;
+  };
+
+  let weeklySubmitted = 0;
+  let prevWeekSubmitted = 0;
+
+  for (const art of countableArticles) {
+    const d = parseArticleDate(art);
+    if (!d) continue;
+    if (d >= weekStart) {
+      weeklySubmitted += 1;
+    } else if (d >= prevWeekStart && d <= prevWeekEnd) {
+      prevWeekSubmitted += 1;
+    }
+  }
+
+  const explicitStatus = String(user?.accountStatus || user?.account_status || "").toLowerCase().trim();
+  let isOnHold = explicitStatus === "hold";
+  let holdReason: string | null = isOnHold
+    ? (user?.holdReason ||
+        user?.hold_reason ||
+        `Your contributor account is on hold because the weekly ${CONTRIBUTOR_WEEKLY_REQUIRED}-article requirement was not met.`)
+    : null;
+
+  if (!isOnHold) {
+    const releasedAtRaw = user?.holdReleasedAt || user?.hold_released_at;
+    const releasedAt = releasedAtRaw ? new Date(releasedAtRaw) : null;
+    const isReleasedThisWeek = Boolean(releasedAt && !isNaN(releasedAt.getTime()) && releasedAt >= weekStart);
+
+    if (!isReleasedThisWeek) {
+      const startRaw =
+        user?.holdReleasedAt ||
+        user?.hold_released_at ||
+        user?.contributorSince ||
+        user?.contributor_since ||
+        user?.created_at ||
+        user?.createdAt;
+      const startDate = startRaw ? new Date(startRaw) : null;
+
+      const hadActivePreviousWeek = Boolean(
+        startDate &&
+        !isNaN(startDate.getTime()) &&
+        startDate < weekStart &&
+        weekStart.getTime() - startDate.getTime() >= 48 * 60 * 60 * 1000
+      );
+
+      if (hadActivePreviousWeek && prevWeekSubmitted < CONTRIBUTOR_WEEKLY_REQUIRED) {
+        isOnHold = true;
+        holdReason = `Account on hold: Only ${prevWeekSubmitted} of ${CONTRIBUTOR_WEEKLY_REQUIRED} required weekly articles were submitted last week.`;
+      }
+    }
+  }
+
+  return {
+    accountType: "Contributor",
+    isContributor: true,
+    isOnHold,
+    accountStatus: isOnHold ? "Hold" : "Active",
+    holdReason,
+    weeklySubmitted,
+    weeklyRequired: CONTRIBUTOR_WEEKLY_REQUIRED,
+    remainingWeekly: Math.max(0, CONTRIBUTOR_WEEKLY_REQUIRED - weeklySubmitted),
+    prevWeekSubmitted,
+    countdown,
+    weekStartIso: weekStart.toISOString(),
+    weekEndIso: weekEnd.toISOString(),
+  };
 }

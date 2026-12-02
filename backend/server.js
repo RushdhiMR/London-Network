@@ -1,6 +1,8 @@
 const express = require('express');
 const cors = require('cors');
-const cookieParser = require('cookie-parser');
+const helmet = require('helmet');
+let cookieParser;
+try { cookieParser = require('cookie-parser'); } catch (e) {}
 require('dotenv').config();
 
 const authRoutes = require('./routes/auth');
@@ -13,6 +15,13 @@ const uploadRoutes = require('./routes/upload');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Security HTTP headers via Helmet
+app.use(helmet({
+  crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
+  crossOriginResourcePolicy: { policy: "cross-origin" },
+  contentSecurityPolicy: false, // Managed at edge / Next.js to preserve embeds & OAuth
+}));
+
 // CORS configuration for credentials / HTTP-only cookies
 app.use(cors({
   origin: process.env.FRONTEND_URL || 'http://localhost:3000',
@@ -21,7 +30,9 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization'],
 }));
 
-app.use(express.json());
+// Request body limits to protect against DoS attacks (2MB limit for normal API)
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 if (typeof cookieParser === 'function') {
   app.use(cookieParser());
 }

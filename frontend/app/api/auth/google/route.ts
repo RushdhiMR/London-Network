@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { normalizeEmail, setAuthCookie } from '@/lib/auth';
 import { DB } from '@/lib/db';
 import { OAuth2Client } from 'google-auth-library';
+import { readArticlesStore } from '@/lib/serverArticlesStore';
+import { evaluateContributorAccountStatus } from '@/lib/userProfiles';
 
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID || process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID);
 
@@ -86,6 +88,18 @@ export async function POST(request: Request) {
         email_verified: 1,
       });
 
+      const articles = await readArticlesStore().catch(() => []);
+      const quotaStatus = evaluateContributorAccountStatus(existingUser, articles);
+      if (quotaStatus.isContributor && quotaStatus.isOnHold && (existingUser as any).accountStatus !== 'Hold') {
+        try {
+          await DB.updateUser(existingUser.id, {
+            accountStatus: 'Hold',
+            holdReason: quotaStatus.holdReason,
+            holdAt: new Date().toISOString(),
+          }, existingUser.email);
+        } catch {}
+      }
+
       userPayload = {
         id: existingUser.id,
         name: existingUser.name,
@@ -94,7 +108,11 @@ export async function POST(request: Request) {
         provider: updatedProvider,
         avatar: existingUser.avatar || avatar,
         bio: (existingUser as any).bio,
-        writerType: (existingUser as any).writerType || (existingUser as any).writer_type || 'Staff',
+        writerType: quotaStatus.accountType,
+        accountStatus: quotaStatus.accountStatus,
+        holdReason: quotaStatus.holdReason,
+        weeklySubmitted: quotaStatus.weeklySubmitted,
+        weeklyRequired: quotaStatus.weeklyRequired,
         quote: (existingUser as any).quote,
       };
     } else {

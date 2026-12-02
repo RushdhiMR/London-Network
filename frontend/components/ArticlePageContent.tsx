@@ -2526,7 +2526,7 @@ function ArticlePageContentInner({
 
             {/* News Body Content */}
             {activeNewsData.rawContent ? (
-              <div className="prose prose-slate max-w-none text-zinc-900 leading-[1.8] font-poppins article-body-poppins text-[16px] md:text-[17px] flow-root [&_figure]:my-5 [&_figure]:max-w-full [&_figcaption]:text-xs [&_figcaption]:text-slate-500 [&_figcaption]:mt-1.5 [&_a]:text-[#BF1E2D] [&_a]:font-semibold [&_a]:underline hover:[&_a]:text-[#901320] [&_b]:font-bold [&_strong]:font-bold [&_blockquote]:border-l-4 [&_blockquote]:border-[#BF1E2D] [&_blockquote]:pl-4 [&_blockquote]:py-2.5 [&_blockquote]:my-4 [&_blockquote]:italic [&_blockquote]:text-slate-700 [&_blockquote]:bg-slate-50/80 [&_blockquote]:rounded-none [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6">
+              <div className="prose prose-slate max-w-none text-zinc-900 leading-[1.8] font-poppins article-body-poppins text-[15px] flow-root [&_p]:text-[15px] [&_p]:leading-[1.8] [&_li]:text-[15px] [&_figure]:my-5 [&_figure]:max-w-full [&_figcaption]:text-xs [&_figcaption]:text-slate-500 [&_figcaption]:mt-1.5 [&_a]:text-[#BF1E2D] [&_a]:font-semibold [&_a]:underline hover:[&_a]:text-[#901320] [&_b]:font-bold [&_strong]:font-bold [&_blockquote]:border-l-4 [&_blockquote]:border-[#BF1E2D] [&_blockquote]:pl-4 [&_blockquote]:py-2.5 [&_blockquote]:my-4 [&_blockquote]:italic [&_blockquote]:text-slate-700 [&_blockquote]:bg-slate-50/80 [&_blockquote]:rounded-none [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6">
                 {/* KEY POINTS Callout Box - Positioned on the left side (green marked place) with paragraph on the right (red marked place) */}
                 {keyPointsList.length > 0 && (
                   <aside
@@ -2606,6 +2606,9 @@ function ArticlePageContentInner({
                   // Strip any nested flow-root classes so article body paragraphs naturally wrap under the floated KEY POINTS box instead of leaving empty space
                   rawHtml = rawHtml.replace(/\bflow-root\b/g, '');
 
+                  // Strip legacy inline font-size on paragraphs/divs so article font size is controlled cleanly
+                  rawHtml = rawHtml.replace(/(?:font-size|--article-font-size)\s*:\s*[^;"]+;?/gi, '');
+
                   // Strip any trailing empty divider divs, borders, or empty paragraphs at the end of article content
                   rawHtml = rawHtml.replace(/(?:<(?:div|p)\b[^>]*>\s*(?:&nbsp;|<br\s*\/?>)*\s*<\/(?:div|p)>\s*|<hr\b[^>]*>\s*|<div\b[^>]*\bborder-t\b[^>]*>\s*<\/div>\s*)+$/gi, '').trim();
 
@@ -2641,7 +2644,7 @@ function ArticlePageContentInner({
               </div>
             ) : (
               /* Fallback for static legacy articles */
-              <div className="font-poppins article-body-poppins text-[16px] md:text-[17px] text-zinc-900 leading-[1.8] tracking-normal mt-0 flow-root">
+              <div className="font-poppins article-body-poppins text-[15px] text-zinc-900 leading-[1.8] tracking-normal mt-0 flow-root [&_p]:text-[15px] [&_p]:leading-[1.8] [&_li]:text-[15px]">
                 {keyPointsList.length > 0 && (
                   <aside
                     aria-label="Key Points"

@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { DB } from '@/lib/db';
 import { readArticlesStore, readJsonArticles, writeJsonArticles } from '@/lib/serverArticlesStore';
 import { isB2Configured, uploadToB2 } from '@/lib/backblaze';
+import { evaluateContributorAccountStatus } from '@/lib/userProfiles';
 
 export async function GET(request: Request) {
   try {
@@ -265,6 +266,36 @@ export async function POST(request: Request) {
       }
     }
 
+    // Only administrators can change a writer's account type (Staff vs Contributor)
+    let validatedWriterType: string | undefined = undefined;
+    let extraHoldUpdates: Record<string, any> = {};
+    if (writerType !== undefined) {
+      const requestedWriterType = writerType === "Contributor" ? "Contributor" : "Staff";
+      const existingDbUser = await DB.getUserByEmail(effectiveEmail);
+      const currentWriterType = (existingDbUser as any)?.writerType || (existingDbUser as any)?.writer_type || "Staff";
+
+      if (requestedWriterType !== currentWriterType) {
+        if (!isAdmin) {
+          return NextResponse.json(
+            {
+              error: "Only an administrator can change your writer account type.",
+              accountOnHold: currentWriterType === "Contributor",
+            },
+            { status: 403 }
+          );
+        }
+
+        validatedWriterType = requestedWriterType;
+        if (requestedWriterType === "Contributor") {
+          extraHoldUpdates.contributorSince = new Date().toISOString();
+        } else {
+          extraHoldUpdates.accountStatus = "Active";
+          extraHoldUpdates.holdReason = null;
+          extraHoldUpdates.holdAt = null;
+        }
+      }
+    }
+
     const updated = await DB.updateUserProfile({
       email: effectiveEmail,
       name,
@@ -281,7 +312,8 @@ export async function POST(request: Request) {
       location: location !== undefined ? (location ? String(location).trim() : null) : undefined,
       expertise: parsedExpertise,
       ...(title !== undefined ? { title: title ? String(title).trim() : null } : {}),
-      ...(writerType !== undefined ? { writerType: writerType === "Contributor" ? "Contributor" : "Staff" } : {}),
+      ...(validatedWriterType !== undefined ? { writerType: validatedWriterType } : {}),
+      ...extraHoldUpdates,
       ...(quote !== undefined ? { quote: quote ? String(quote).trim() : null } : {}),
       ...(awards !== undefined ? { awards: Array.isArray(awards) ? awards : [] } : {}),
       ...(memberships !== undefined ? { memberships: Array.isArray(memberships) ? memberships : [] } : {}),

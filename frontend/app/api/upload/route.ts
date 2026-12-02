@@ -91,6 +91,98 @@ export async function GET(request: NextRequest) {
 
 import fs from "fs";
 import path from "path";
+import sharp from "sharp";
+
+interface ValidatedFile {
+  valid: boolean;
+  category: "image" | "document" | "backup";
+  mimeType: string;
+  extension: string;
+  error?: string;
+}
+
+function detectFileFormat(buffer: Buffer, requestedName: string): ValidatedFile {
+  if (buffer.length < 4) {
+    return { valid: false, category: "image", mimeType: "", extension: "", error: "File buffer is too small" };
+  }
+
+  // Block Windows PE (MZ: 0x4D, 0x5A) & Linux ELF (0x7F, 0x45, 0x4C, 0x46)
+  if (buffer[0] === 0x4D && buffer[1] === 0x5A) {
+    return { valid: false, category: "image", mimeType: "", extension: "", error: "Executable files are strictly forbidden." };
+  }
+  if (buffer[0] === 0x7F && buffer[1] === 0x45 && buffer[2] === 0x4C && buffer[3] === 0x46) {
+    return { valid: false, category: "image", mimeType: "", extension: "", error: "Binary executable files are strictly forbidden." };
+  }
+
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
+    return { valid: true, category: "image", mimeType: "image/jpeg", extension: ".jpg" };
+  }
+
+  // PNG: 89 50 4E 47 (\x89PNG)
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
+    return { valid: true, category: "image", mimeType: "image/png", extension: ".png" };
+  }
+
+  // WEBP: RIFF .... WEBP
+  if (
+    buffer.length >= 12 &&
+    buffer.toString("ascii", 0, 4) === "RIFF" &&
+    buffer.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    return { valid: true, category: "image", mimeType: "image/webp", extension: ".webp" };
+  }
+
+  // GIF: GIF87a or GIF89a
+  if (
+    buffer.length >= 6 &&
+    (buffer.toString("ascii", 0, 6) === "GIF87a" || buffer.toString("ascii", 0, 6) === "GIF89a")
+  ) {
+    return { valid: true, category: "image", mimeType: "image/gif", extension: ".gif" };
+  }
+
+  // AVIF: ....ftypavif or ftypmif1
+  if (
+    buffer.length >= 12 &&
+    buffer.toString("ascii", 4, 8) === "ftyp" &&
+    (buffer.toString("ascii", 8, 12) === "avif" || buffer.toString("ascii", 8, 12) === "mif1")
+  ) {
+    return { valid: true, category: "image", mimeType: "image/avif", extension: ".avif" };
+  }
+
+  // PDF: %PDF
+  if (buffer.toString("ascii", 0, 4) === "%PDF") {
+    return { valid: true, category: "document", mimeType: "application/pdf", extension: ".pdf" };
+  }
+
+  // ZIP / DOCX: 50 4B 03 04
+  if (buffer[0] === 0x50 && buffer[1] === 0x4B && buffer[2] === 0x03 && buffer[3] === 0x04) {
+    const lowerName = requestedName.toLowerCase();
+    if (lowerName.endsWith(".docx")) {
+      return { valid: true, category: "document", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", extension: ".docx" };
+    }
+    if (lowerName.endsWith(".zip")) {
+      return { valid: true, category: "backup", mimeType: "application/zip", extension: ".zip" };
+    }
+    return { valid: false, category: "document", mimeType: "", extension: "", error: "Unsupported archive or Office format" };
+  }
+
+  // DOC (Legacy Word): D0 CF 11 E0
+  if (buffer[0] === 0xD0 && buffer[1] === 0xCF && buffer[2] === 0x11 && buffer[3] === 0xE0) {
+    return { valid: true, category: "document", mimeType: "application/msword", extension: ".doc" };
+  }
+
+  // SVG: XML text
+  const snippet = buffer.subarray(0, Math.min(buffer.length, 1024)).toString("utf-8").toLowerCase();
+  if (snippet.includes("<svg")) {
+    if (snippet.includes("<script") || /on\w+\s*=/i.test(snippet) || snippet.includes("javascript:")) {
+      return { valid: false, category: "image", mimeType: "", extension: "", error: "SVG contains unsafe script elements or event handlers." };
+    }
+    return { valid: true, category: "image", mimeType: "image/svg+xml", extension: ".svg" };
+  }
+
+  return { valid: false, category: "image", mimeType: "", extension: "", error: "Unsupported or unrecognized file format." };
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -153,6 +245,54 @@ export async function POST(request: NextRequest) {
         buffer = Buffer.from(dataUrl, "utf-8");
       }
     }
+
+    if (!buffer || buffer.length === 0) {
+      return NextResponse.json({ success: false, error: "Empty file payload provided." }, { status: 400 });
+    }
+
+    // Block unsafe file extensions
+    const dangerousExtRegex = /\.(exe|bat|cmd|sh|php|phtml|pl|cgi|py|js|mjs|vbs|msi|dll|scr|com)$/i;
+    if (dangerousExtRegex.test(fileName)) {
+      return NextResponse.json({ success: false, error: "Executable or script uploads are strictly blocked." }, { status: 403 });
+    }
+
+    // Inspect file content & magic bytes
+    const detected = detectFileFormat(buffer, fileName);
+    if (!detected.valid) {
+      return NextResponse.json({ success: false, error: detected.error || "Invalid or unsupported file format." }, { status: 400 });
+    }
+
+    // Size limit check: 10MB for images, 25MB for documents/backups
+    const maxSize = detected.category === "image" ? 10 * 1024 * 1024 : 25 * 1024 * 1024;
+    if (buffer.length > maxSize) {
+      return NextResponse.json({
+        success: false,
+        error: `File size exceeds the allowed limit of ${maxSize / (1024 * 1024)}MB.`,
+      }, { status: 413 });
+    }
+
+    // Image Optimization via Sharp (convert raster images to WebP, resize max 2400px)
+    if (detected.category === "image" && detected.mimeType !== "image/svg+xml") {
+      try {
+        const optimizedBuffer = await sharp(buffer)
+          .rotate()
+          .resize({ width: 2400, height: 2400, fit: "inside", withoutEnlargement: true })
+          .webp({ quality: 82, effort: 4 })
+          .toBuffer();
+
+        buffer = optimizedBuffer;
+        mimeType = "image/webp";
+        fileName = fileName.replace(/\.[^/.]+$/, "") + ".webp";
+      } catch (sharpErr) {
+        console.warn("Sharp image optimization notice, retaining validated buffer:", sharpErr);
+        mimeType = detected.mimeType;
+      }
+    } else {
+      mimeType = detected.mimeType;
+    }
+
+    // Sanitize folder path to prevent directory traversal
+    const sanitizedFolder = folder.replace(/[^a-zA-Z0-9_-]/g, "") || "uploads";
 
     // 1. Try uploading to Backblaze B2 Cloud Storage
     if (buffer && isB2Configured()) {

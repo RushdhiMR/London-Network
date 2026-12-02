@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import SEOAssistantPanel from "@/components/SEOAssistantPanel";
 import { useAuth } from "@/lib/auth-context";
 import { generateAutoSEO, extractFocusKeyword, extractCardSummary } from "@/lib/seo";
-import { getUserProfile, resolveUserAvatar, getAuthorAvatarByNameOrEmail, isUploadedAvatar } from "@/lib/userProfiles";
+import { getUserProfile, resolveUserAvatar, getAuthorAvatarByNameOrEmail, isUploadedAvatar, evaluateContributorAccountStatus } from "@/lib/userProfiles";
 import { saveArticleToServer, fetchArticlesFromServer } from "@/lib/articlesSync";
 import { dispatchPageDataReady } from "@/components/GlobalPageLoader";
 import PageSkeletonLoader from "@/components/PageSkeletonLoader";
@@ -277,6 +277,7 @@ export default function CreatePostPage() {
   const [isFocusKwCustom, setIsFocusKwCustom] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [accountHoldState, setAccountHoldState] = useState<{ isOnHold: boolean; reason: string | null }>({ isOnHold: false, reason: null });
   const [isRejectModalOpen, setIsRejectModalOpen] = useState(false);
   const [rejectionReasonInput, setRejectionReasonInput] = useState("");
   const [isCatDropdownOpen, setIsCatDropdownOpen] = useState(false);
@@ -343,6 +344,28 @@ export default function CreatePostPage() {
     };
 
     setCurrentUser(effectiveUser);
+
+    // Check Contributor Hold status for non-admin authors
+    if (uRole !== "admin" && uRole !== "co-admin" && uRole !== "editor") {
+      Promise.all([
+        fetch(`/api/auth/profile?email=${encodeURIComponent(auth.user.email)}`).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetchArticlesFromServer().catch(() => [])
+      ]).then(([profRes, serverArts]) => {
+        const mergedUser = {
+          ...auth.user,
+          ...(profRes?.user || {}),
+        };
+        const statusRes = evaluateContributorAccountStatus(mergedUser, Array.isArray(serverArts) ? serverArts : []);
+        if (statusRes.isContributor && statusRes.isOnHold) {
+          setAccountHoldState({
+            isOnHold: true,
+            reason: statusRes.holdReason || "Your contributor account is currently on hold because the weekly 5-article requirement was not met. You cannot submit articles.",
+          });
+        } else {
+          setAccountHoldState({ isOnHold: false, reason: null });
+        }
+      }).catch(() => {});
+    }
 
     const initPostData = async () => {
       try {
@@ -1600,6 +1623,10 @@ function isWorldOrWorldSub(cat: string): boolean {
   };
 
   const handleSubmitReview = () => {
+    if (!isAdmin && accountHoldState.isOnHold) {
+      alert(accountHoldState.reason || "Your contributor account is currently on hold because the weekly 5-article requirement was not met. You cannot submit articles until an administrator restores your account.");
+      return;
+    }
     let currentContent = content;
     if (editorRef.current) {
       currentContent = editorRef.current.innerHTML || editorRef.current.innerText || "";
@@ -1635,6 +1662,10 @@ function isWorldOrWorldSub(cat: string): boolean {
   };
 
   const handleSaveArticle = (status: "Published" | "Draft" | "Pending review") => {
+    if (!isAdmin && status !== "Draft" && accountHoldState.isOnHold) {
+      alert(accountHoldState.reason || "Your contributor account is currently on hold. You cannot submit articles until an administrator releases the hold.");
+      return;
+    }
     let currentContent = content;
     if (editorRef.current) {
       currentContent = editorRef.current.innerHTML || editorRef.current.innerText || "";
@@ -1923,7 +1954,13 @@ function isWorldOrWorldSub(cat: string): boolean {
             });
           }
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.message && err.message.toLowerCase().includes("hold")) {
+          setIsSubmitting(false);
+          setSubmittingAction(null);
+          alert(err.message);
+          return;
+        }
         console.warn("Error saving post to server store:", err);
       }
 
@@ -2520,10 +2557,16 @@ function isWorldOrWorldSub(cat: string): boolean {
                 <button
                   type="button"
                   onClick={handleSubmitReview}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || accountHoldState.isOnHold}
+                  title={accountHoldState.isOnHold ? (accountHoldState.reason || "Account on hold") : "Submit article for editorial review"}
                   className="bg-[#D31220] hover:bg-[#B91C1C] active:scale-[0.98] text-white font-bold text-[10px] sm:text-xs px-3 sm:px-5 py-1.5 sm:py-2 rounded-xl flex items-center gap-1.5 sm:gap-2 shadow-sm shadow-red-950/20 transition-all cursor-pointer uppercase tracking-wider disabled:opacity-60 disabled:cursor-not-allowed font-mono"
                 >
-                  {isSubmitting && submittingAction === "publish" ? (
+                  {accountHoldState.isOnHold ? (
+                    <>
+                      <AlertCircle size={14} className="text-amber-300" />
+                      <span>ACCOUNT ON HOLD</span>
+                    </>
+                  ) : isSubmitting && submittingAction === "publish" ? (
                     <>
                       <Loader2 size={14} className="animate-spin text-white" />
                       <span>SUBMITTING...</span>
@@ -2751,6 +2794,27 @@ function isWorldOrWorldSub(cat: string): boolean {
 
       {/* MAIN CONTENT WORKSPACE GRID */}
       <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-[124px] pb-16 flex-1">
+        {!isAdmin && accountHoldState.isOnHold && (
+          <div className="mb-6 bg-rose-50 border border-rose-200 border-l-4 border-l-[#D31220] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-[#D31220] shrink-0 mt-0.5" />
+              <div>
+                <h3 className="text-sm font-extrabold text-rose-950">
+                  Contributor Account On Hold — Article Submissions Disabled
+                </h3>
+                <p className="text-xs text-rose-800 mt-0.5">
+                  {accountHoldState.reason || "Your contributor account missed the weekly 5-article requirement. You cannot submit articles until an administrator releases your account hold."}
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/writer"
+              className="px-4 py-2 bg-white border border-rose-200 hover:bg-rose-100/70 text-rose-900 rounded-xl text-xs font-bold shrink-0 text-center"
+            >
+              Back to Writer Portal
+            </Link>
+          </div>
+        )}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           
           {/* LEFT COLUMN: MAIN RICH TEXT ARTICLE CANVAS */}

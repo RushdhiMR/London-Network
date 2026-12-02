@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { requireRole } from '@/lib/rbac';
 import { DB } from '@/lib/db';
 import { isB2Configured, uploadToB2 } from '@/lib/backblaze';
+import { readArticlesStore } from '@/lib/serverArticlesStore';
+import { evaluateContributorAccountStatus } from '@/lib/userProfiles';
 import bcrypt from 'bcryptjs';
 
 // GET /api/admin/users - Admin only
@@ -13,9 +15,18 @@ export async function GET(request: Request) {
 
   try {
     const users = await DB.getAllUsers();
+    const articles = await readArticlesStore().catch(() => []);
     const sanitizedUsers = users.map((u: any) => {
       const { password_hash, password, ...rest } = u;
-      return rest;
+      const quotaStatus = evaluateContributorAccountStatus(u, articles);
+      return {
+        ...rest,
+        writerType: quotaStatus.accountType,
+        accountStatus: quotaStatus.accountStatus,
+        holdReason: quotaStatus.holdReason,
+        weeklySubmitted: quotaStatus.weeklySubmitted,
+        weeklyRequired: quotaStatus.weeklyRequired,
+      };
     });
     return NextResponse.json({
       success: true,
@@ -114,6 +125,7 @@ export async function POST(request: Request) {
       }
     }
 
+    const requestedWriterType = body.writerType === 'Contributor' ? 'Contributor' : 'Staff';
     const newUser = await DB.createUser({
       name: name.trim(),
       email: normalizedEmail,
@@ -122,6 +134,9 @@ export async function POST(request: Request) {
       provider: 'local',
       email_verified: true,
       avatar: finalAvatar,
+      writerType: requestedWriterType,
+      accountStatus: 'Active',
+      ...(requestedWriterType === 'Contributor' ? { contributorSince: new Date().toISOString() } : {}),
     });
 
     const { password_hash: _ph, password: _p, ...safeNewUser } = newUser as any;
@@ -316,6 +331,38 @@ export async function PUT(request: Request) {
     if (body.city !== undefined) updates.city = body.city;
     if (body.country !== undefined) updates.country = body.country;
     if (body.location !== undefined) updates.location = body.location;
+
+    if (body.writerType !== undefined) {
+      const requestedType = body.writerType === 'Contributor' ? 'Contributor' : 'Staff';
+      updates.writerType = requestedType;
+      if (requestedType === 'Staff') {
+        // Staff accounts never get suspended or put on hold
+        updates.accountStatus = 'Active';
+        updates.holdReason = null;
+        updates.holdAt = null;
+      } else if ((targetUser as any).writerType !== 'Contributor') {
+        updates.contributorSince = new Date().toISOString();
+      }
+    }
+
+    if (body.accountStatus !== undefined) {
+      const targetType = updates.writerType || (targetUser as any).writerType || 'Staff';
+      const targetRole = updates.role || targetUser.role || 'reader';
+      if (targetType === 'Staff' || targetRole === 'admin') {
+        updates.accountStatus = 'Active';
+        updates.holdReason = null;
+        updates.holdAt = null;
+      } else if (body.accountStatus === 'Hold') {
+        updates.accountStatus = 'Hold';
+        updates.holdReason = body.holdReason || 'Account placed on hold by administrator.';
+        updates.holdAt = new Date().toISOString();
+      } else {
+        updates.accountStatus = 'Active';
+        updates.holdReason = null;
+        updates.holdAt = null;
+        updates.holdReleasedAt = new Date().toISOString();
+      }
+    }
 
     const updatedUser = await DB.updateUser(targetUser.id, updates, originalEmail || targetUser.email);
     const { password_hash: _uph, password: _up, ...safeUpdatedUser } = (updatedUser || targetUser || {}) as any;

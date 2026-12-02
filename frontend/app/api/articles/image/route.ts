@@ -84,9 +84,28 @@ export async function GET(request: NextRequest) {
       imgData = imgData.replace(/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, "");
     }
 
-    // 1. If it's a remote URL (e.g. Backblaze B2, Unsplash, Cloudinary), redirect to it
+    // 1. If it's a remote URL (e.g. Backblaze B2, Unsplash, Cloudinary), redirect safely preventing SSRF/open redirect
     if (imgData.startsWith("http://") || imgData.startsWith("https://")) {
-      return NextResponse.redirect(imgData);
+      try {
+        const parsed = new URL(imgData);
+        const host = parsed.hostname.toLowerCase();
+        const isDisallowed =
+          host === "localhost" ||
+          host === "127.0.0.1" ||
+          host === "0.0.0.0" ||
+          host === "::1" ||
+          host === "169.254.169.254" ||
+          host.endsWith(".internal") ||
+          host.endsWith(".local") ||
+          /^10\./.test(host) ||
+          /^192\.168\./.test(host) ||
+          /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host);
+
+        if (!isDisallowed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+          return NextResponse.redirect(imgData);
+        }
+      } catch {}
+      return NextResponse.json({ error: "Invalid image URL" }, { status: 400 });
     }
 
     // 2. If it's an inline Base64 data URL, decode and serve as raw binary image

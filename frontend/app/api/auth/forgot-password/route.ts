@@ -2,10 +2,21 @@ import { NextResponse } from 'next/server';
 import { normalizeEmail } from '@/lib/auth';
 import { sendPasswordResetEmail } from '@/lib/email';
 import { DB } from '@/lib/db';
+import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
 import crypto from 'crypto';
 
 export async function POST(request: Request) {
   try {
+    const clientIp = getClientIp(request);
+    const ipCheck = checkRateLimit(`forgot-password-ip:${clientIp}`, 5, 15 * 60 * 1000);
+    if (!ipCheck.allowed) {
+      const waitMinutes = Math.ceil(ipCheck.resetInMs / 60000);
+      return NextResponse.json(
+        { error: `Too many password reset requests. Please wait ${waitMinutes} minute(s) before trying again.` },
+        { status: 429 }
+      );
+    }
+
     const body = await request.json();
     const { email } = body;
 
@@ -17,6 +28,16 @@ export async function POST(request: Request) {
     }
 
     const normalized = normalizeEmail(email);
+
+    // Email-based rate limit
+    const emailCheck = checkRateLimit(`forgot-password-email:${normalized}`, 3, 15 * 60 * 1000);
+    if (!emailCheck.allowed) {
+      // Return same generic message even when rate limited to prevent enumeration
+      return NextResponse.json({
+        success: true,
+        message: 'If an account with that email exists, password reset instructions have been sent.',
+      });
+    }
 
     try {
       const existingUser = await DB.getUserByEmail(normalized);
@@ -41,6 +62,9 @@ export async function POST(request: Request) {
         const resetUrl = `${origin}/reset-password?token=${token}`;
 
         await sendPasswordResetEmail(normalized, resetUrl);
+      } else {
+        // Mitigation against timing attacks: simulate DB and crypto computation delay
+        await new Promise((resolve) => setTimeout(resolve, 150 + Math.random() * 100));
       }
     } catch (e) {
       console.warn('Password reset email trigger skipped:', e);

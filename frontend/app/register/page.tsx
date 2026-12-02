@@ -441,7 +441,7 @@ export default function RegisterPage() {
                     <div>
                       <span className="text-xs font-bold text-slate-900 block">Staff</span>
                       <p className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
-                        Can submit articles anytime unlimited.
+                        Can submit articles anytime. Account will never be suspended.
                       </p>
                     </div>
                   </div>
@@ -466,7 +466,7 @@ export default function RegisterPage() {
                     <div>
                       <span className="text-xs font-bold text-slate-900 block">Contributor</span>
                       <p className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
-                        Must submit <strong>20 articles/month</strong> (5/week) to maintain account.
+                        Must submit <strong>5 articles/week</strong> or account will be placed on hold.
                       </p>
                     </div>
                   </div>

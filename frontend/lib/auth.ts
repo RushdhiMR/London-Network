@@ -20,6 +20,10 @@ export interface JWTPayload {
   bio?: string | null;
   title?: string | null;
   writerType?: string | null;
+  accountStatus?: string | null;
+  holdReason?: string | null;
+  weeklySubmitted?: number;
+  weeklyRequired?: number;
   quote?: string | null;
   awards?: any[] | null;
   memberships?: any[] | null;
@@ -34,10 +38,10 @@ export function normalizeEmail(email: string): string {
 }
 
 /**
- * Hashes plaintext password using bcrypt with salt rounds = 10
+ * Hashes plaintext password using bcrypt with salt rounds = 12 (OWASP recommended standard)
  */
 export async function hashPassword(password: string): Promise<string> {
-  const salt = await bcrypt.genSalt(10);
+  const salt = await bcrypt.genSalt(12);
   return bcrypt.hash(password, salt);
 }
 

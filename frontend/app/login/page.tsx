@@ -20,6 +20,28 @@ function LoginFormContent() {
   const [successMessage, setSuccessMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [googleError, setGoogleError] = useState("");
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
+
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSeconds((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          setErrorMessage("");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSeconds]);
+
+  const formatLockoutTime = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  };
 
   const getRedirectDestination = (userRole: string) => {
     const rawRedirect = searchParams
@@ -119,6 +141,9 @@ function LoginFormContent() {
         role: authenticatedUser.role,
         provider: authenticatedUser.provider || "google",
         avatar: authenticatedUser.avatar,
+        writerType: authenticatedUser.writerType,
+        accountStatus: authenticatedUser.accountStatus,
+        holdReason: authenticatedUser.holdReason,
       }, data.token);
 
       const targetDestination = getRedirectDestination(userRole);
@@ -172,6 +197,9 @@ function LoginFormContent() {
       const data = await res.json();
 
       if (!res.ok || !data.success) {
+        if (data.remainingLockoutSeconds) {
+          setLockoutSeconds(data.remainingLockoutSeconds);
+        }
         setErrorMessage(data.error || "Sign-in failed. Please check your credentials.");
         return;
       }
@@ -188,6 +216,9 @@ function LoginFormContent() {
         provider: authenticatedUser.provider || 'local',
         avatar: authenticatedUser.avatar,
         quote: authenticatedUser.quote,
+        writerType: authenticatedUser.writerType,
+        accountStatus: authenticatedUser.accountStatus,
+        holdReason: authenticatedUser.holdReason,
       }, data.token);
 
       saveUserProfile(authenticatedUser);
@@ -374,10 +405,12 @@ function LoginFormContent() {
             <div className="pt-2">
               <button
                 type="submit"
-                disabled={isSubmitting}
-                className="w-full bg-[#111827] hover:bg-[#1f2937] active:scale-[0.99] text-white font-semibold text-sm py-3 rounded-xl transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm"
+                disabled={isSubmitting || lockoutSeconds > 0}
+                className="w-full bg-[#111827] hover:bg-[#1f2937] active:scale-[0.99] text-white font-semibold text-sm py-3 rounded-xl transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm disabled:cursor-not-allowed"
               >
-                {isSubmitting ? (
+                {lockoutSeconds > 0 ? (
+                  <span>🔒 Account Locked ({formatLockoutTime(lockoutSeconds)})</span>
+                ) : isSubmitting ? (
                   <>
                     <svg className="animate-spin h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>

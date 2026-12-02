@@ -36,7 +36,7 @@ export function invalidateServerArticlesCache() {
   globalForArticlesStore.__serverArticlesInFlight = null;
 }
 
-const B2_CACHE_TTL_MS = 2500; // 2.5 seconds in-memory cache for cloud overrides
+const B2_CACHE_TTL_MS = 60000; // 60 seconds in-memory cache for cloud overrides
 
 async function getArticlesB2State(forceFresh = false): Promise<ArticlesB2State | null> {
   if (!isB2Configured()) return null;
@@ -335,6 +335,8 @@ export async function readArticlesStore(forceFresh = false): Promise<ArticleReco
     return globalForArticlesStore.__serverArticlesInFlight;
   }
 
+  const isVercel = Boolean(process.env.VERCEL || process.env.NEXT_PUBLIC_VERCEL_ENV);
+
   const fetchPromise = (async () => {
     try {
       if (isMysqlAvailable()) {
@@ -493,7 +495,7 @@ export async function readArticlesStore(forceFresh = false): Promise<ArticleReco
           }
         });
         let currentArticles = finalCombined;
-        if (isB2Configured()) {
+        if (isVercel && isB2Configured()) {
           try {
             const b2State = await getArticlesB2State();
             if (b2State) {
@@ -509,7 +511,7 @@ export async function readArticlesStore(forceFresh = false): Promise<ArticleReco
       }
 
       let currentSqlArticles = sqlArticles;
-      if (isB2Configured()) {
+      if (isVercel && isB2Configured()) {
         try {
           const b2State = await getArticlesB2State();
           if (b2State) {
@@ -533,7 +535,7 @@ export async function readArticlesStore(forceFresh = false): Promise<ArticleReco
   const baseArticles = readJsonArticles();
 
   // Overlay Backblaze B2 cloud state if configured (critical for persistence on Vercel)
-  if (isB2Configured()) {
+  if (isVercel && isB2Configured()) {
     try {
       const b2State = await getArticlesB2State();
       if (b2State) {
@@ -621,8 +623,9 @@ export async function upsertArticleStore(article: ArticleRecord): Promise<Articl
     console.warn('[serverArticlesStore] JSON upsert warning:', jErr);
   }
 
-  try {
-    const db = getDbPool();
+  if (isMysqlAvailable()) {
+    try {
+      const db = getDbPool();
     const slug = sanitizedArticle.slug || (sanitizedArticle.title ? sanitizedArticle.title.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') : `article-${Date.now()}`);
     
     // Find category ID if category name provided; auto-create if missing
@@ -865,6 +868,7 @@ export async function upsertArticleStore(article: ArticleRecord): Promise<Articl
     }
   } catch (err) {
     console.warn('[serverArticlesStore] MySQL upsert notice:', err);
+  }
   }
 
   // Persist to Backblaze B2 cloud state (critical on Vercel)

@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { requireRole } from '@/lib/rbac';
+import { sanitizeArticleHtml, sanitizePlainText } from '@/lib/sanitizeHtml';
+import { evaluateContributorAccountStatus } from '@/lib/userProfiles';
 import {
   readArticlesStore,
   upsertArticleStore,
@@ -114,12 +116,17 @@ export async function POST(request: Request) {
     const rbac = await requireRole(request, 'writer', 'admin');
     if (!rbac.authorized) return rbac.response;
 
+    const sanitizedTitle = body.title ? sanitizePlainText(body.title) : '';
+    const rawSubheading = body.subheading || body.description || body.summary || '';
+    const sanitizedSubheading = rawSubheading ? sanitizePlainText(rawSubheading) : '';
+    const sanitizedContent = body.content ? sanitizeArticleHtml(body.content) : '';
+
     const { generateAutoSEO } = await import('@/lib/seo');
 
     const autoSEO = generateAutoSEO({
-      title: body.title || '',
-      subheading: body.subheading || body.description || body.summary || '',
-      content: body.content || '',
+      title: sanitizedTitle,
+      subheading: sanitizedSubheading,
+      content: sanitizedContent,
       category: body.category || 'news',
       subcategory: body.subcategory || 'world',
       authorName: body.authorName || body.author || 'London BigBen Writer',
@@ -132,7 +139,7 @@ export async function POST(request: Request) {
       ogImage: body.ogImage
     });
 
-    const slug = body.slug || (body.title ? body.title.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') : `article-${Date.now()}`);
+    const slug = body.slug || (sanitizedTitle ? sanitizedTitle.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') : `article-${Date.now()}`);
     const articleId = body.id || `art_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
 
     const isAdmin = (rbac.user?.role || '').toLowerCase() === 'admin';
@@ -142,9 +149,43 @@ export async function POST(request: Request) {
       targetStatus = 'Pending review';
     }
 
+    // Contributor weekly quota enforcement: Staff can submit anytime; Contributors on Hold cannot submit articles
+    if (!isAdmin && targetStatus !== 'Draft' && targetStatus !== 'Trash') {
+      const { DB } = await import('@/lib/db');
+      const dbUser = (await DB.getUserByEmail(rbac.user?.email || '')) || (rbac.user?.id ? await DB.getUserById(rbac.user.id) : null);
+      if (dbUser) {
+        const existingArticles = await readArticlesStore().catch(() => []);
+        const quotaStatus = evaluateContributorAccountStatus(dbUser, existingArticles);
+        if (quotaStatus.isContributor && quotaStatus.isOnHold) {
+          if ((dbUser as any).accountStatus !== 'Hold') {
+            try {
+              await DB.updateUser(dbUser.id, {
+                accountStatus: 'Hold',
+                holdReason: quotaStatus.holdReason,
+                holdAt: new Date().toISOString(),
+              }, dbUser.email);
+            } catch {}
+          }
+          return NextResponse.json(
+            {
+              error: quotaStatus.holdReason || 'Your contributor account is on hold because you did not meet the weekly 5-article requirement. You cannot submit articles.',
+              accountOnHold: true,
+              holdReason: quotaStatus.holdReason,
+            },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const articleRecord: ArticleRecord = {
       ...body,
+      title: sanitizedTitle || body.title,
+      content: sanitizedContent || body.content,
+      subheading: sanitizedSubheading || body.subheading,
+      summary: sanitizedSubheading || body.summary,
+      description: sanitizedSubheading || body.description,
       id: articleId,
       slug,
       status: targetStatus,
@@ -232,6 +273,13 @@ export async function PUT(request: Request) {
     }
     const { id, status, ...updates } = body;
 
+    // Server-side sanitization of updated fields
+    if (updates.title) updates.title = sanitizePlainText(updates.title);
+    if (updates.summary) updates.summary = sanitizePlainText(updates.summary);
+    if (updates.description) updates.description = sanitizePlainText(updates.description);
+    if (updates.subheading) updates.subheading = sanitizePlainText(updates.subheading);
+    if (updates.content) updates.content = sanitizeArticleHtml(updates.content);
+
     if (!id && !updates.title && !updates.slug) {
       return NextResponse.json({ error: 'Article ID or Title is required' }, { status: 400 });
     }
@@ -251,7 +299,43 @@ export async function PUT(request: Request) {
     }
 
     const nowIso = new Date().toISOString();
-    const targetStatus = status !== undefined ? status : existing?.status || 'Published';
+    const isAdminUser = (rbac.user?.role || '').toLowerCase() === 'admin';
+    let targetStatus = status !== undefined ? status : existing?.status || 'Published';
+    if (!isAdminUser && targetStatus === 'Published' && existing?.status !== 'Published') {
+      targetStatus = 'Pending review';
+    }
+
+    // Contributor weekly quota enforcement on PUT submission
+    const isSubmittingForReview =
+      !isAdminUser &&
+      (targetStatus === 'Pending review' || targetStatus === 'Submitted' || targetStatus === 'Published') &&
+      existing?.status !== 'Published';
+    if (isSubmittingForReview) {
+      const { DB } = await import('@/lib/db');
+      const dbUser = (await DB.getUserByEmail(rbac.user?.email || '')) || (rbac.user?.id ? await DB.getUserById(rbac.user.id) : null);
+      if (dbUser) {
+        const quotaStatus = evaluateContributorAccountStatus(dbUser, currentArticles);
+        if (quotaStatus.isContributor && quotaStatus.isOnHold) {
+          if ((dbUser as any).accountStatus !== 'Hold') {
+            try {
+              await DB.updateUser(dbUser.id, {
+                accountStatus: 'Hold',
+                holdReason: quotaStatus.holdReason,
+                holdAt: new Date().toISOString(),
+              }, dbUser.email);
+            } catch {}
+          }
+          return NextResponse.json(
+            {
+              error: quotaStatus.holdReason || 'Your contributor account is on hold because you did not meet the weekly 5-article requirement. You cannot submit articles.',
+              accountOnHold: true,
+              holdReason: quotaStatus.holdReason,
+            },
+            { status: 403 }
+          );
+        }
+      }
+    }
     const targetApprovedAt = updates.approved_at || updates.approvedAt || (targetStatus === 'Published' ? (existing?.status !== 'Published' ? nowIso : existing?.approved_at || existing?.approvedAt || nowIso) : existing?.approved_at || existing?.approvedAt);
     const targetAdminPublishedAt = updates.admin_published_at || updates.adminPublishedAt || (targetStatus === 'Published' ? (existing?.status !== 'Published' ? nowIso : existing?.admin_published_at || existing?.adminPublishedAt || nowIso) : existing?.admin_published_at || existing?.adminPublishedAt);
     const targetPublishedAt = updates.published_at || updates.publishedAt || (targetStatus === 'Published' ? (existing?.status !== 'Published' ? nowIso : existing?.published_at || existing?.publishedAt || nowIso) : existing?.published_at || existing?.publishedAt);

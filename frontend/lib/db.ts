@@ -33,6 +33,11 @@ export interface UserRow {
   quote?: string | null;
   title?: string | null;
   writerType?: string | null;
+  accountStatus?: string | null;
+  holdReason?: string | null;
+  holdAt?: string | null;
+  holdReleasedAt?: string | null;
+  contributorSince?: string | null;
   joinedDate?: string | null;
   joined_date?: string | null;
   email_verified: boolean | number;
@@ -432,6 +437,11 @@ async function ensureMysqlTable(db: mysql.Pool) {
     try { await db.query(`ALTER TABLE users ADD COLUMN avatar VARCHAR(1000) NULL`); } catch {}
     try { await db.query(`ALTER TABLE users ADD COLUMN bio TEXT NULL`); } catch {}
     try { await db.query(`ALTER TABLE users ADD COLUMN writerType VARCHAR(50) DEFAULT 'Staff'`); } catch {}
+    try { await db.query(`ALTER TABLE users ADD COLUMN accountStatus VARCHAR(50) DEFAULT 'Active'`); } catch {}
+    try { await db.query(`ALTER TABLE users ADD COLUMN holdReason VARCHAR(500) NULL`); } catch {}
+    try { await db.query(`ALTER TABLE users ADD COLUMN holdAt VARCHAR(100) NULL`); } catch {}
+    try { await db.query(`ALTER TABLE users ADD COLUMN holdReleasedAt VARCHAR(100) NULL`); } catch {}
+    try { await db.query(`ALTER TABLE users ADD COLUMN contributorSince VARCHAR(100) NULL`); } catch {}
 
     await db.query(`
       CREATE TABLE IF NOT EXISTS deleted_users (
@@ -482,7 +492,7 @@ async function ensureMysqlTable(db: mysql.Pool) {
 }
 
 let lastMysqlFailureTime = 0;
-const MYSQL_COOLDOWN_MS = 15000;
+const MYSQL_COOLDOWN_MS = 60000;
 
 export function shouldAttemptMysql(): boolean {
   const isVercel = Boolean(process.env.VERCEL || process.env.NEXT_PUBLIC_VERCEL_ENV);
@@ -519,13 +529,41 @@ export function getDbPool(): mysql.Pool {
       waitForConnections: true,
       connectionLimit: 10,
       queueLimit: 0,
-      connectTimeout: 1500,
+      connectTimeout: 10000,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: 10000,
     });
     if (isMysqlAvailable()) {
       ensureMysqlTable(globalForDb.mysqlPool).catch(() => recordMysqlFailure());
     }
   }
   return globalForDb.mysqlPool;
+}
+
+/**
+ * Executes an atomic operation inside a managed MySQL transaction.
+ * Ensures complete ACID guarantees: commits on success, rolls back on error.
+ */
+export async function withTransaction<T>(
+  callback: (connection: mysql.PoolConnection) => Promise<T>
+): Promise<T> {
+  const pool = getDbPool();
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await callback(conn);
+    await conn.commit();
+    return result;
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch (rbErr) {
+      console.warn('[DB Transaction] Rollback error:', rbErr);
+    }
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 export const DB = {
@@ -692,6 +730,11 @@ export const DB = {
     quote?: string | null;
     title?: string | null;
     writerType?: string | null;
+    accountStatus?: string | null;
+    holdReason?: string | null;
+    holdAt?: string | null;
+    holdReleasedAt?: string | null;
+    contributorSince?: string | null;
   }): Promise<UserRow> {
     const norm = (userData.email || '').trim().toLowerCase();
     const role = userData.role || 'reader';
@@ -768,6 +811,11 @@ export const DB = {
       quote: userData.quote ? String(userData.quote).trim() : (savedProfile?.quote || null),
       title: userData.title ? String(userData.title).trim() : (savedProfile?.title || null),
       writerType: userData.writerType ? String(userData.writerType).trim() : (savedProfile?.writerType || "Staff"),
+      accountStatus: userData.accountStatus || "Active",
+      holdReason: userData.holdReason || null,
+      holdAt: userData.holdAt || null,
+      holdReleasedAt: userData.holdReleasedAt || null,
+      contributorSince: (userData.writerType === "Contributor") ? (userData.contributorSince || now) : (userData.contributorSince || null),
       // Restore additional profile fields if saved
       ...(savedProfile?.bio ? { bio: savedProfile.bio } : {}),
       ...(savedProfile?.linkedin ? { linkedin: savedProfile.linkedin } : {}),
@@ -939,6 +987,30 @@ export const DB = {
         if (updates.reset_token_expires !== undefined) {
           fields.push('reset_token_expires = ?');
           values.push(updates.reset_token_expires);
+        }
+        if (updates.writerType !== undefined) {
+          fields.push('writerType = ?');
+          values.push(updates.writerType);
+        }
+        if (updates.accountStatus !== undefined) {
+          fields.push('accountStatus = ?');
+          values.push(updates.accountStatus);
+        }
+        if (updates.holdReason !== undefined) {
+          fields.push('holdReason = ?');
+          values.push(updates.holdReason);
+        }
+        if (updates.holdAt !== undefined) {
+          fields.push('holdAt = ?');
+          values.push(updates.holdAt);
+        }
+        if (updates.holdReleasedAt !== undefined) {
+          fields.push('holdReleasedAt = ?');
+          values.push(updates.holdReleasedAt);
+        }
+        if (updates.contributorSince !== undefined) {
+          fields.push('contributorSince = ?');
+          values.push(updates.contributorSince);
         }
 
         if (fields.length > 0) {
@@ -1223,6 +1295,11 @@ export const DB = {
     quote?: string | null;
     title?: string | null;
     writerType?: string | null;
+    accountStatus?: string | null;
+    holdReason?: string | null;
+    holdAt?: string | null;
+    holdReleasedAt?: string | null;
+    contributorSince?: string | null;
     awards?: any[] | null;
     memberships?: any[] | null;
   }): Promise<any> {
@@ -1264,6 +1341,11 @@ export const DB = {
         ...(data.quote !== undefined ? { quote: data.quote ? String(data.quote).trim() : null } : {}),
         ...(data.title !== undefined ? { title: data.title ? String(data.title).trim() : null } : {}),
         ...(data.writerType !== undefined ? { writerType: data.writerType ? String(data.writerType).trim() : "Staff" } : {}),
+        ...(data.accountStatus !== undefined ? { accountStatus: data.accountStatus } : {}),
+        ...(data.holdReason !== undefined ? { holdReason: data.holdReason } : {}),
+        ...(data.holdAt !== undefined ? { holdAt: data.holdAt } : {}),
+        ...(data.holdReleasedAt !== undefined ? { holdReleasedAt: data.holdReleasedAt } : {}),
+        ...(data.contributorSince !== undefined ? { contributorSince: data.contributorSince } : {}),
         ...(data.awards !== undefined ? { awards: Array.isArray(data.awards) ? data.awards : [] } : {}),
         ...(data.memberships !== undefined ? { memberships: Array.isArray(data.memberships) ? data.memberships : [] } : {}),
         updated_at: new Date().toISOString()
@@ -1291,6 +1373,11 @@ export const DB = {
         ...(data.quote !== undefined ? { quote: data.quote ? String(data.quote).trim() : null } : {}),
         ...(data.title !== undefined ? { title: data.title ? String(data.title).trim() : null } : {}),
         ...(data.writerType !== undefined ? { writerType: data.writerType ? String(data.writerType).trim() : "Staff" } : {}),
+        ...(data.accountStatus !== undefined ? { accountStatus: data.accountStatus } : {}),
+        ...(data.holdReason !== undefined ? { holdReason: data.holdReason } : {}),
+        ...(data.holdAt !== undefined ? { holdAt: data.holdAt } : {}),
+        ...(data.holdReleasedAt !== undefined ? { holdReleasedAt: data.holdReleasedAt } : {}),
+        ...(data.contributorSince !== undefined ? { contributorSince: data.contributorSince } : {}),
         ...(data.awards !== undefined ? { awards: Array.isArray(data.awards) ? data.awards : [] } : {}),
         ...(data.memberships !== undefined ? { memberships: Array.isArray(data.memberships) ? data.memberships : [] } : {}),
         created_at: new Date().toISOString(),

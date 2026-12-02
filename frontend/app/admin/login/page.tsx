@@ -18,6 +18,28 @@ export default function AdminLoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
+
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSeconds((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          setErrorMessage("");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSeconds]);
+
+  const formatLockoutTime = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  };
 
   useEffect(() => {
     // This is a static login form — no dynamic data to load.
@@ -58,6 +80,9 @@ export default function AdminLoginPage() {
       const data = await res.json();
 
       if (!res.ok || data.error) {
+        if (data.remainingLockoutSeconds) {
+          setLockoutSeconds(data.remainingLockoutSeconds);
+        }
         setErrorMessage(data.error || "Admin authentication failed. Invalid credentials.");
         setIsSubmitting(false);
         return;
@@ -190,10 +215,12 @@ export default function AdminLoginPage() {
             <div className="pt-3">
               <button
                 type="submit"
-                disabled={isSubmitting}
-                className="w-full bg-[#BF1E2D] hover:bg-red-800 active:scale-[0.99] text-white font-bold text-[14px] py-3.5 rounded-lg transition-all uppercase tracking-wider cursor-pointer font-standard-sans disabled:opacity-50 flex items-center justify-center gap-2 shadow-md"
+                disabled={isSubmitting || lockoutSeconds > 0}
+                className="w-full bg-[#BF1E2D] hover:bg-red-800 active:scale-[0.99] text-white font-bold text-[14px] py-3.5 rounded-lg transition-all uppercase tracking-wider cursor-pointer font-standard-sans disabled:opacity-50 flex items-center justify-center gap-2 shadow-md disabled:cursor-not-allowed"
               >
-                {isSubmitting ? (
+                {lockoutSeconds > 0 ? (
+                  <span>🔒 ACCOUNT LOCKED ({formatLockoutTime(lockoutSeconds)})</span>
+                ) : isSubmitting ? (
                   <>
                     <svg className="animate-spin h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>

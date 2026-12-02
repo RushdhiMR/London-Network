@@ -32,7 +32,7 @@ import {
   Award,
   BookOpen
 } from "lucide-react";
-import { saveUserProfile, getUserProfile, resolveUserAvatar, isUploadedAvatar } from "@/lib/userProfiles";
+import { saveUserProfile, getUserProfile, resolveUserAvatar, isUploadedAvatar, evaluateContributorAccountStatus } from "@/lib/userProfiles";
 import { useLiveArticles, moveArticleToTrashOnServer, deletePermanentlyOnServer, setCachedArticles } from "@/lib/articlesSync";
 import { useAuth } from "@/lib/auth-context";
 import PageSkeletonLoader from "@/components/PageSkeletonLoader";
@@ -67,7 +67,20 @@ export default function WriterDashboardPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const auth = useAuth();
-  const [currentUser, setCurrentUser] = useState<{ name: string; email: string; role?: string; avatar?: string; bio?: string; writerType?: string; title?: string } | null>(null);
+  const [currentUser, setCurrentUser] = useState<{
+    name: string;
+    email: string;
+    role?: string;
+    avatar?: string;
+    bio?: string;
+    writerType?: string;
+    accountStatus?: string;
+    holdReason?: string | null;
+    holdReleasedAt?: string | null;
+    contributorSince?: string | null;
+    created_at?: string;
+    title?: string;
+  } | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [lockPasscode, setLockPasscode] = useState("");
@@ -625,15 +638,19 @@ export default function WriterDashboardPage() {
       const finalUser = {
         name: savedProfile?.name || auth.user.name,
         email: emailToLookup,
-        role: "Writer",
+        role: auth.user.role || "Writer",
         avatar: resolvedAvatar,
         bio: savedProfile?.bio,
         linkedin: savedProfile?.linkedin,
         title: (savedProfile as any)?.title || (auth.user as any)?.title,
         writerType: (auth.user as any)?.writerType || (savedProfile as any)?.writerType || "Staff",
+        accountStatus: (auth.user as any)?.accountStatus || "Active",
+        holdReason: (auth.user as any)?.holdReason || null,
+        holdReleasedAt: (auth.user as any)?.holdReleasedAt || null,
+        contributorSince: (auth.user as any)?.contributorSince || null,
       };
 
-      // Always fetch fresh profile from DB to get latest writerType & avatar
+      // Always fetch fresh profile from DB to get latest writerType, accountStatus & avatar
       fetch(`/api/auth/profile?email=${encodeURIComponent(emailToLookup)}`)
         .then(r => r.ok ? r.json() : null)
         .then(d => {
@@ -646,6 +663,11 @@ export default function WriterDashboardPage() {
                 ...prev,
                 ...(dbAvatar ? { avatar: dbAvatar } : {}),
                 ...(dbType ? { writerType: dbType } : {}),
+                ...(d.user.accountStatus ? { accountStatus: d.user.accountStatus } : {}),
+                ...(d.user.holdReason !== undefined ? { holdReason: d.user.holdReason } : {}),
+                ...(d.user.holdReleasedAt !== undefined ? { holdReleasedAt: d.user.holdReleasedAt } : {}),
+                ...(d.user.contributorSince !== undefined ? { contributorSince: d.user.contributorSince } : {}),
+                ...(d.user.created_at ? { created_at: d.user.created_at } : {}),
                 name: d.user.name || prev.name,
                 bio: d.user.bio || prev.bio,
               };
@@ -726,6 +748,10 @@ export default function WriterDashboardPage() {
 
   const handleCreatePostSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isContributor && isOnHold) {
+      alert(holdReason || "Your contributor account is on hold because you didn't submit 5 articles last week. You cannot submit articles until an administrator restores your account.");
+      return;
+    }
     if (!title.trim() || !content.trim()) return;
 
     setIsSubmitting(true);
@@ -1027,28 +1053,18 @@ export default function WriterDashboardPage() {
     return posts.filter(isPostVisibleInStudio);
   }, [posts, currentUser, auth.user]);
 
-  const weeklySubmitted = useMemo(() => {
-    const now = new Date();
-    const startOfWeek = new Date(now);
-    const dayOfWeek = now.getDay();
-    const diffToMonday = (dayOfWeek + 6) % 7;
-    startOfWeek.setDate(now.getDate() - diffToMonday);
-    startOfWeek.setHours(0, 0, 0, 0);
+  const contributorStatus = useMemo(() => {
+    const resolvedUser = {
+      ...(auth.user || {}),
+      ...(currentUser || {}),
+      writerType: isContributor ? "Contributor" : "Staff",
+    };
+    return evaluateContributorAccountStatus(resolvedUser, userVisiblePosts);
+  }, [auth.user, currentUser, isContributor, userVisiblePosts]);
 
-    return userVisiblePosts.filter((p: any) => {
-      const st = (p.status || "").toLowerCase().trim();
-      const isCountable = st === "published" || st === "approved" || st.includes("pending") || st.includes("review") || st.includes("submitted");
-      if (!isCountable) return false;
-      try {
-        const rawDate = p.date || (p as any).published_at || (p as any).createdAt || (p as any).created_at;
-        if (!rawDate) return false;
-        const d = new Date(rawDate);
-        return !isNaN(d.getTime()) && d >= startOfWeek;
-      } catch {
-        return false;
-      }
-    }).length;
-  }, [userVisiblePosts]);
+  const isOnHold = contributorStatus.isContributor && contributorStatus.isOnHold;
+  const holdReason = contributorStatus.holdReason;
+  const weeklySubmitted = contributorStatus.weeklySubmitted;
 
   const monthlySubmitted = useMemo(() => {
     const now = new Date();
@@ -1059,7 +1075,7 @@ export default function WriterDashboardPage() {
       const isCountable = st === "published" || st === "approved" || st.includes("pending") || st.includes("review") || st.includes("submitted");
       if (!isCountable) return false;
       try {
-        const rawDate = p.date || (p as any).published_at || (p as any).createdAt || (p as any).created_at;
+        const rawDate = p.created_at || p.createdAt || p.date || (p as any).published_at;
         if (!rawDate) return false;
         const d = new Date(rawDate);
         return !isNaN(d.getTime()) && d >= startOfMonth;
@@ -1069,7 +1085,7 @@ export default function WriterDashboardPage() {
     }).length;
   }, [userVisiblePosts]);
 
-  const isReminderDue = countdown.days <= 2 && weeklySubmitted < 5;
+  const isReminderDue = !isOnHold && countdown.days <= 2 && weeklySubmitted < 5;
 
   if (isLoading || auth.loading) {
     return <PageSkeletonLoader />;
@@ -1229,28 +1245,143 @@ export default function WriterDashboardPage() {
       {/* MAIN DASHBOARD CONTENT */}
       <main className="max-w-7xl w-full mx-auto px-5 sm:px-6 pt-10 pb-16 flex-1">
 
+        {/* CONTRIBUTOR WEEKLY COUNTDOWN & ACCOUNT HOLD BANNER (Visible immediately on login for Contributor accounts only) */}
+        {isContributor && (
+          <div className={`mb-7 rounded-2xl border p-4 sm:p-5 shadow-xs transition-all ${isOnHold
+              ? "bg-gradient-to-r from-rose-50 via-red-50/80 to-white border-rose-200/90"
+              : "bg-gradient-to-r from-slate-900 via-[#0F172A] to-slate-800 border-slate-800 text-white"
+            }`}>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2.5 py-0.5 rounded-none text-[10px] font-bold uppercase tracking-wider border ${isOnHold
+                      ? "bg-rose-100 text-rose-800 border-rose-300"
+                      : "bg-amber-500/20 text-amber-300 border-amber-400/30"
+                    }`}>
+                    Contributor Account
+                  </span>
+                  {isOnHold ? (
+                    <span className="px-2.5 py-0.5 rounded-none text-[10px] font-bold uppercase tracking-wider bg-[#D31220] text-white border border-[#D31220] flex items-center gap-1">
+                      <Lock size={10} /> Account On Hold — Submissions Disabled
+                    </span>
+                  ) : weeklySubmitted >= 5 ? (
+                    <span className="px-2.5 py-0.5 rounded-none text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                      ✓ Weekly Quota Met ({weeklySubmitted}/5)
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-none text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                      Active • {weeklySubmitted} / 5 Submitted This Week
+                    </span>
+                  )}
+                </div>
+
+                <h2 className={`text-base sm:text-lg font-extrabold tracking-tight ${isOnHold ? "text-rose-950" : "text-white"}`}>
+                  {isOnHold
+                    ? "Your Contributor Account is Currently On Hold"
+                    : `Weekly Publishing Countdown: ${5 - weeklySubmitted > 0 ? `${5 - weeklySubmitted} more article${5 - weeklySubmitted > 1 ? "s" : ""} required this week` : "Weekly 5-article requirement completed!"}`}
+                </h2>
+
+                <p className={`text-xs leading-relaxed max-w-2xl ${isOnHold ? "text-rose-800 font-medium" : "text-slate-300"}`}>
+                  {isOnHold
+                    ? (holdReason || "You must submit at least 5 articles per week. Because last week's target was not met, article submissions are temporarily paused. Please contact an administrator to restore submission access.")
+                    : "Contributors must submit a minimum of 5 articles before Sunday 11:59 PM each week to keep the account active and avoid going on hold."}
+                </p>
+              </div>
+
+              {/* Digital Live Countdown Clock */}
+              <div className="shrink-0 flex flex-col items-start lg:items-end gap-1.5">
+                <span className={`text-[10px] font-bold uppercase tracking-widest ${isOnHold ? "text-rose-700" : "text-slate-400"}`}>
+                  {isOnHold ? "CURRENT CYCLE COUNTDOWN" : "TIME LEFT BEFORE WEEK ENDS"}
+                </span>
+                <div className={`grid grid-cols-4 gap-2 p-2.5 rounded-xl border ${isOnHold
+                    ? "bg-white border-rose-200 text-rose-900"
+                    : "bg-slate-950/70 border-slate-700/80 text-white"
+                  }`}>
+                  <div className="text-center min-w-[46px]">
+                    <span className="block text-lg sm:text-xl font-black tabular-nums leading-none">
+                      {String(countdown.days).padStart(2, "0")}
+                    </span>
+                    <span className={`block text-[9px] font-bold uppercase tracking-wider mt-1 ${isOnHold ? "text-rose-500" : "text-slate-400"}`}>
+                      Days
+                    </span>
+                  </div>
+                  <div className="text-center min-w-[46px] border-l border-slate-700/30 pl-2">
+                    <span className="block text-lg sm:text-xl font-black tabular-nums leading-none">
+                      {String(countdown.hours).padStart(2, "0")}
+                    </span>
+                    <span className={`block text-[9px] font-bold uppercase tracking-wider mt-1 ${isOnHold ? "text-rose-500" : "text-slate-400"}`}>
+                      Hours
+                    </span>
+                  </div>
+                  <div className="text-center min-w-[46px] border-l border-slate-700/30 pl-2">
+                    <span className="block text-lg sm:text-xl font-black tabular-nums leading-none">
+                      {String(countdown.minutes).padStart(2, "0")}
+                    </span>
+                    <span className={`block text-[9px] font-bold uppercase tracking-wider mt-1 ${isOnHold ? "text-rose-500" : "text-slate-400"}`}>
+                      Mins
+                    </span>
+                  </div>
+                  <div className="text-center min-w-[46px] border-l border-slate-700/30 pl-2">
+                    <span className={`block text-lg sm:text-xl font-black tabular-nums leading-none ${isOnHold ? "text-rose-600" : "text-[#00E676]"}`}>
+                      {String(countdown.seconds).padStart(2, "0")}
+                    </span>
+                    <span className={`block text-[9px] font-bold uppercase tracking-wider mt-1 ${isOnHold ? "text-rose-500" : "text-slate-400"}`}>
+                      Secs
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Title & Primary Action Button Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
           <div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 flex-wrap">
               <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">Posts</h1>
               <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-50 text-[#D31220] border border-red-200/80 shadow-2xs">
                 {posts.filter(isPostVisibleInStudio).length} Total
               </span>
+              {!isContributor ? (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                  Staff • Unlimited Submissions
+                </span>
+              ) : isOnHold ? (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200/80 flex items-center gap-1">
+                  <Lock size={11} /> Contributor • On Hold
+                </span>
+              ) : (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200/80">
+                  Contributor • {weeklySubmitted}/5 Weekly
+                </span>
+              )}
             </div>
             <p className="text-xs sm:text-sm text-slate-500 mt-1 font-medium">
               Manage, compose, and review your articles for London BigBen
             </p>
           </div>
 
-          <Link
-            href="/writer/create"
-            onClick={() => localStorage.removeItem("dj_editing_post")}
-            className="bg-[#D31220] hover:bg-[#b91522] active:scale-[0.98] text-white font-bold text-xs sm:text-sm px-5 py-2.5 rounded-xl flex items-center justify-center gap-2 shadow-sm shadow-red-950/20 hover:shadow-md hover:shadow-red-600/20 transition-all cursor-pointer self-start sm:self-auto"
-          >
-            <Plus size={18} className="stroke-[2.5]" />
-            <span>Create New Post</span>
-          </Link>
+          {isContributor && isOnHold ? (
+            <button
+              type="button"
+              onClick={() => alert(holdReason || "Your contributor account is currently on hold. You cannot submit articles until an administrator releases the hold.")}
+              className="bg-slate-200 text-slate-500 border border-slate-300 font-bold text-xs sm:text-sm px-5 py-2.5 rounded-xl flex items-center justify-center gap-2 cursor-not-allowed self-start sm:self-auto"
+              title="Account on hold — contact an administrator to restore submissions"
+            >
+              <Lock size={16} />
+              <span>Submissions On Hold</span>
+            </button>
+          ) : (
+            <Link
+              href="/writer/create"
+              onClick={() => localStorage.removeItem("dj_editing_post")}
+              className="bg-[#D31220] hover:bg-[#b91522] active:scale-[0.98] text-white font-bold text-xs sm:text-sm px-5 py-2.5 rounded-xl flex items-center justify-center gap-2 shadow-sm shadow-red-950/20 hover:shadow-md hover:shadow-red-600/20 transition-all cursor-pointer self-start sm:self-auto"
+            >
+              <Plus size={18} className="stroke-[2.5]" />
+              <span>Create New Post</span>
+            </Link>
+          )}
         </div>
 
         {/* Quick Stat Overview KPI Cards */}
@@ -1465,6 +1596,15 @@ export default function WriterDashboardPage() {
                     >
                       Clear search query
                     </button>
+                  ) : isContributor && isOnHold ? (
+                    <button
+                      type="button"
+                      onClick={() => alert(holdReason || "Your contributor account is currently on hold. You cannot submit articles until an administrator releases the hold.")}
+                      className="bg-slate-200 text-slate-500 border border-slate-300 font-bold text-xs px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-not-allowed"
+                    >
+                      <Lock size={14} />
+                      <span>Submissions On Hold</span>
+                    </button>
                   ) : (
                     <Link
                       href="/writer/create"
@@ -1674,47 +1814,9 @@ export default function WriterDashboardPage() {
             </div>
           </div>
 
-          {/* Right Column: Contributor Quota & Weekly Deadline Sidebar (shows inside Published page for Contributor accounts only) */}
-          {isContributor && activeTab === "Published" && (
+          {/* Right Column: Contributor Quota & Weekly Deadline Sidebar (shows for Contributor accounts only) */}
+          {isContributor && (
             <aside className="w-full lg:w-80 shrink-0 space-y-3.5 font-sans">
-              {/* Countdown Timer Header */}
-              <div className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-xs">
-                <div className="grid grid-cols-4 text-center divide-x divide-slate-100">
-                  <div className="px-1">
-                    <span className="block text-2xl font-bold text-slate-800 tracking-tight leading-none font-sans">
-                      {String(countdown.days).padStart(2, "0")}
-                    </span>
-                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-2">
-                      DAYS
-                    </span>
-                  </div>
-                  <div className="px-1">
-                    <span className="block text-2xl font-bold text-slate-800 tracking-tight leading-none font-sans">
-                      {String(countdown.hours).padStart(2, "0")}
-                    </span>
-                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-2">
-                      HOURS
-                    </span>
-                  </div>
-                  <div className="px-1">
-                    <span className="block text-2xl font-bold text-slate-800 tracking-tight leading-none font-sans">
-                      {String(countdown.minutes).padStart(2, "0")}
-                    </span>
-                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-2">
-                      MINS
-                    </span>
-                  </div>
-                  <div className="px-1">
-                    <span className="block text-2xl font-bold text-slate-800 tracking-tight leading-none font-sans">
-                      {String(countdown.seconds).padStart(2, "0")}
-                    </span>
-                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-2">
-                      SECS
-                    </span>
-                  </div>
-                </div>
-              </div>
-
               {/* 2-Day Deadline Urgent Reminder Alert */}
               {isReminderDue && (
                 <div className="bg-white border-l-4 border-l-amber-500 border border-slate-200/90 rounded-xl p-4 shadow-xs space-y-2.5 transition-all">
@@ -1820,15 +1922,15 @@ export default function WriterDashboardPage() {
                 <ul className="text-xs text-slate-600 space-y-2.5 leading-relaxed pl-1">
                   <li className="flex items-start gap-2">
                     <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mt-1.5 shrink-0" />
-                    <span>You must publish a minimum of <strong className="text-slate-800 font-semibold">5 articles per week</strong> (every 7 days).</span>
+                    <span>You must submit a minimum of <strong className="text-slate-800 font-semibold">5 articles per week</strong> (Monday–Sunday).</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mt-1.5 shrink-0" />
-                    <span>You must publish a minimum of <strong className="text-slate-800 font-semibold">20 articles per month</strong> (every 30 days).</span>
+                    <span>If you fail to submit 5 articles in a week, your account will be placed <strong className="text-rose-700 font-semibold">On Hold</strong> and you <strong className="text-slate-800 font-semibold">cannot submit articles</strong> until restored by an administrator.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mt-1.5 shrink-0" />
-                    <span>If you fail to meet these minimums, your account will be <strong className="text-slate-800 font-semibold">automatically suspended</strong> and login will be blocked.</span>
+                    <span><strong className="text-slate-800 font-semibold">Staff accounts</strong> can submit articles anytime and are never suspended or held.</span>
                   </li>
                 </ul>
               </div>

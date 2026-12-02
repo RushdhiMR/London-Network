@@ -463,13 +463,13 @@ export default function AuthorProfileContent({
         if (localAuthor && localAuthor.writerType) {
           finalWriterType = localAuthor.writerType;
         }
-      } catch {}
+      } catch { }
       try {
         const localUser = JSON.parse(localStorage.getItem("user") || "{}");
         if (localUser && localUser.writerType && (isMubaPage || isRushdhiPage || localUser.name === finalName)) {
           finalWriterType = localUser.writerType;
         }
-      } catch {}
+      } catch { }
 
       const resolvedAvatar =
         (savedProfile?.avatar && !savedProfile.avatar.includes("cart") && !savedProfile.avatar.includes("admin_profile") ? savedProfile.avatar : null) ||
@@ -1077,102 +1077,30 @@ export default function AuthorProfileContent({
       (authorProfile.email && !authorProfile.email.includes("@londonbigben.com"))
         ? authorProfile.email
         : (auth.user?.email ||
-           (slugLower.includes("muba") || (authorProfile.name || "").toLowerCase().includes("muba")
-             ? "rura@gmail.com"
-             : (slugLower.includes("rushdhi") ? "rushdhiwriter@gmail.com" : (authorProfile.email || "rura@gmail.com"))));
+          (slugLower.includes("muba") || (authorProfile.name || "").toLowerCase().includes("muba")
+            ? "rura@gmail.com"
+            : (slugLower.includes("rushdhi") ? "rushdhiwriter@gmail.com" : (authorProfile.email || "rura@gmail.com"))));
 
-    // 1. Instantly update UI on page
-    setAuthorProfile((prev) => ({ ...prev, writerType: cleanType }));
-
-    if (auth.user) {
-      (auth.user as any).writerType = cleanType;
-    }
-
-    // 2. Instantly persist to client storages across all keys
-    try {
-      saveUserProfile({
-        name: authorProfile.name || auth.user?.name || "Writer",
-        email: targetEmail,
-        writerType: cleanType,
-      });
-      if (slugLower.includes("muba")) {
-        saveUserProfile({
-          name: authorProfile.name || "Muba_kity",
-          email: "rura@gmail.com",
-          writerType: cleanType,
-        });
-      }
-    } catch {}
-
-    const storageKey = `london_user_profile_${targetEmail.toLowerCase().trim()}`;
-    try {
-      const existing = JSON.parse(localStorage.getItem(storageKey) || "{}");
-      localStorage.setItem(storageKey, JSON.stringify({ ...existing, writerType: cleanType }));
-    } catch {}
-
-    const storageKeyOld = `author_profile_${cleanSlug}`;
-    try {
-      const existingOld = JSON.parse(localStorage.getItem(storageKeyOld) || "{}");
-      localStorage.setItem(storageKeyOld, JSON.stringify({ ...existingOld, writerType: cleanType }));
-    } catch {}
-
-    try {
-      const activeProfStr = localStorage.getItem("dj_user_profile");
-      if (activeProfStr) {
-        const p = JSON.parse(activeProfStr);
-        p.writerType = cleanType;
-        localStorage.setItem("dj_user_profile", JSON.stringify(p));
-      }
-    } catch {}
-
-    if (typeof window !== "undefined") {
-      try {
-        const tabSessionStr = sessionStorage.getItem("dj_tab_session");
-        if (tabSessionStr) {
-          const parsed = JSON.parse(tabSessionStr);
-          if (parsed.user) {
-            parsed.user.writerType = cleanType;
-          } else {
-            parsed.writerType = cleanType;
-          }
-          sessionStorage.setItem("dj_tab_session", JSON.stringify(parsed));
-        }
-      } catch {}
-
-      try {
-        const localUserStr = localStorage.getItem("user");
-        if (localUserStr) {
-          const parsed = JSON.parse(localUserStr);
-          parsed.writerType = cleanType;
-          localStorage.setItem("user", JSON.stringify(parsed));
-        }
-      } catch {}
-    }
-
-    // 3. Immediately close modal so the user sees the update instantly
-    setIsSavingWriterType(false);
-    setIsEditingWriterTypeModal(false);
-
-    // 4. Send persistence to server DB
+    // Send persistence to server DB first so held Contributors cannot bypass Hold
     try {
       const token =
         (typeof auth.getToken === "function" ? auth.getToken() : null) ||
         (typeof window !== "undefined"
           ? (sessionStorage.getItem("dj_tab_token") ||
-             (() => {
-               try {
-                 const s = sessionStorage.getItem("dj_tab_session");
-                 if (s) {
-                   const p = JSON.parse(s);
-                   return p.token || null;
-                 }
-               } catch {}
-               return null;
-             })() ||
-             localStorage.getItem("token"))
+            (() => {
+              try {
+                const s = sessionStorage.getItem("dj_tab_session");
+                if (s) {
+                  const p = JSON.parse(s);
+                  return p.token || null;
+                }
+              } catch { }
+              return null;
+            })() ||
+            localStorage.getItem("token"))
           : null);
 
-      await fetch("/api/auth/profile", {
+      const res = await fetch("/api/auth/profile", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1182,16 +1110,95 @@ export default function AuthorProfileContent({
         body: JSON.stringify({ email: targetEmail, writerType: cleanType }),
       });
 
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        setIsSavingWriterType(false);
+        setIsEditingWriterTypeModal(false);
+        alert(errBody.error || "Unable to update account type while account is on hold.");
+        return;
+      }
+
+      // 1. Update UI on page
+      setAuthorProfile((prev) => ({ ...prev, writerType: cleanType }));
+
+      if (auth.user) {
+        (auth.user as any).writerType = cleanType;
+      }
+
+      // 2. Persist to client storages across all keys
+      try {
+        saveUserProfile({
+          name: authorProfile.name || auth.user?.name || "Writer",
+          email: targetEmail,
+          writerType: cleanType,
+        });
+        if (slugLower.includes("muba")) {
+          saveUserProfile({
+            name: authorProfile.name || "Muba_kity",
+            email: "rura@gmail.com",
+            writerType: cleanType,
+          });
+        }
+      } catch { }
+
+      const storageKey = `london_user_profile_${targetEmail.toLowerCase().trim()}`;
+      try {
+        const existing = JSON.parse(localStorage.getItem(storageKey) || "{}");
+        localStorage.setItem(storageKey, JSON.stringify({ ...existing, writerType: cleanType }));
+      } catch { }
+
+      const storageKeyOld = `author_profile_${cleanSlug}`;
+      try {
+        const existingOld = JSON.parse(localStorage.getItem(storageKeyOld) || "{}");
+        localStorage.setItem(storageKeyOld, JSON.stringify({ ...existingOld, writerType: cleanType }));
+      } catch { }
+
+      try {
+        const activeProfStr = localStorage.getItem("dj_user_profile");
+        if (activeProfStr) {
+          const p = JSON.parse(activeProfStr);
+          p.writerType = cleanType;
+          localStorage.setItem("dj_user_profile", JSON.stringify(p));
+        }
+      } catch { }
+
+      if (typeof window !== "undefined") {
+        try {
+          const tabSessionStr = sessionStorage.getItem("dj_tab_session");
+          if (tabSessionStr) {
+            const parsed = JSON.parse(tabSessionStr);
+            if (parsed.user) {
+              parsed.user.writerType = cleanType;
+            } else {
+              parsed.writerType = cleanType;
+            }
+            sessionStorage.setItem("dj_tab_session", JSON.stringify(parsed));
+          }
+        } catch { }
+
+        try {
+          const localUserStr = localStorage.getItem("user");
+          if (localUserStr) {
+            const parsed = JSON.parse(localUserStr);
+            parsed.writerType = cleanType;
+            localStorage.setItem("user", JSON.stringify(parsed));
+          }
+        } catch { }
+      }
+
       if (auth.refreshUser) {
-        auth.refreshUser().catch(() => {});
+        auth.refreshUser().catch(() => { });
       }
       window.dispatchEvent(new CustomEvent("author-profile-sync", { detail: { email: targetEmail, writerType: cleanType } }));
       window.dispatchEvent(new CustomEvent("dj_profile_updated", { detail: { email: targetEmail, writerType: cleanType } }));
     } catch (err) {
       console.warn("Backend writer type API save error:", err);
+    } finally {
+      setIsSavingWriterType(false);
+      setIsEditingWriterTypeModal(false);
     }
   };
-  
+
   const [isEditingTitleModal, setIsEditingTitleModal] = useState(false);
   const [editingTitleVal, setEditingTitleVal] = useState("");
   const [isSavingTitle, setIsSavingTitle] = useState(false);
@@ -1228,17 +1235,17 @@ export default function AuthorProfileContent({
         (typeof auth.getToken === "function" ? auth.getToken() : null) ||
         (typeof window !== "undefined"
           ? (sessionStorage.getItem("dj_tab_token") ||
-             (() => {
-               try {
-                 const s = sessionStorage.getItem("dj_tab_session");
-                 if (s) {
-                   const p = JSON.parse(s);
-                   return p.token || null;
-                 }
-               } catch {}
-               return null;
-             })() ||
-             localStorage.getItem("token"))
+            (() => {
+              try {
+                const s = sessionStorage.getItem("dj_tab_session");
+                if (s) {
+                  const p = JSON.parse(s);
+                  return p.token || null;
+                }
+              } catch { }
+              return null;
+            })() ||
+            localStorage.getItem("token"))
           : null);
 
       if (targetEmail) {
@@ -1256,17 +1263,17 @@ export default function AuthorProfileContent({
         try {
           const existing = JSON.parse(localStorage.getItem(storageKey) || "{}");
           localStorage.setItem(storageKey, JSON.stringify({ ...existing, title: clean }));
-        } catch {}
+        } catch { }
       }
 
       const storageKeyOld = `author_profile_${slugClean}`;
       try {
         const existingOld = JSON.parse(localStorage.getItem(storageKeyOld) || "{}");
         localStorage.setItem(storageKeyOld, JSON.stringify({ ...existingOld, title: clean }));
-      } catch {}
+      } catch { }
 
       if (auth.refreshUser) {
-        auth.refreshUser().catch(() => {});
+        auth.refreshUser().catch(() => { });
       }
       window.dispatchEvent(new CustomEvent("author-profile-sync", { detail: { email: targetEmail, title: clean } }));
 
@@ -1277,7 +1284,7 @@ export default function AuthorProfileContent({
       setIsSavingTitle(false);
     }
   };
-  
+
   const [isAddMembershipModalOpen, setIsAddMembershipModalOpen] = useState(false);
   const [editingMembershipIndex, setEditingMembershipIndex] = useState<number | null>(null);
   const [membershipName, setMembershipName] = useState("");
@@ -1983,42 +1990,26 @@ export default function AuthorProfileContent({
 
                 {/* Account Type Badge & Guidelines */}
                 <span
-                  className={`inline-flex items-center gap-1.5 text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                    (authorProfile.writerType || "Staff") === "Contributor"
+                  className={`inline-flex items-center gap-1.5 text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full border ${(authorProfile.writerType || "Staff") === "Contributor"
                       ? "bg-amber-50 text-amber-800 border-amber-200"
                       : "bg-emerald-50 text-emerald-800 border-emerald-200"
-                  }`}
+                    }`}
                   title={
                     (authorProfile.writerType || "Staff") === "Contributor"
-                      ? "Contributor: Must submit 20 articles per month (5 articles per week). Required to maintain account standing."
-                      : "Staff: Full-time editorial staff. Can submit articles anytime unlimited."
+                      ? "Contributor: Must submit 5 articles per week or account will go on hold (submissions paused)."
+                      : "Staff: Editorial staff. Can submit articles anytime and account will not get suspended."
                   }
                 >
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      (authorProfile.writerType || "Staff") === "Contributor" ? "bg-amber-500" : "bg-emerald-500"
-                    }`}
+                    className={`w-1.5 h-1.5 rounded-full ${(authorProfile.writerType || "Staff") === "Contributor" ? "bg-amber-500" : "bg-emerald-500"
+                      }`}
                   />
                   <span>
                     {(authorProfile.writerType || "Staff") === "Contributor"
-                      ? "Contributor (20 articles/month • 5/week required)"
-                      : "Staff (Unlimited article submissions)"}
+                      ? "Contributor (5 articles/week required • Hold if missed)"
+                      : "Staff (Submit anytime • Account never suspended)"}
                   </span>
                 </span>
-
-                {isOwner && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingWriterTypeVal(authorProfile.writerType || "Staff");
-                      setIsEditingWriterTypeModal(true);
-                    }}
-                    className="p-1 rounded text-slate-400 hover:text-[#D31220] hover:bg-red-50 transition-colors cursor-pointer ml-0.5"
-                    title="Update writer account type (Staff / Contributor)"
-                  >
-                    <Edit3 className="w-3 h-3" />
-                  </button>
-                )}
               </div>
 
               {/* Location & Email */}
@@ -3283,11 +3274,10 @@ export default function AuthorProfileContent({
                           key={idx}
                           type="button"
                           onClick={() => handleSelectInstitute(inst)}
-                          className={`w-full px-3 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer group ${
-                            membershipName.toLowerCase().trim() === inst.name.toLowerCase().trim()
+                          className={`w-full px-3 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer group ${membershipName.toLowerCase().trim() === inst.name.toLowerCase().trim()
                               ? "bg-red-50/70"
                               : "hover:bg-slate-50"
-                          }`}
+                            }`}
                         >
                           <img
                             src={inst.logo}
@@ -3360,8 +3350,8 @@ export default function AuthorProfileContent({
                           }
                         }}
                         className={`relative p-1.5 rounded-lg border flex flex-col items-center justify-center bg-white transition-all cursor-pointer ${membershipLogo === preset.src
-                            ? "ring-2 ring-[#BF1E2D] border-transparent bg-red-50/20"
-                            : "border-slate-200 hover:border-slate-300 opacity-80 hover:opacity-100"
+                          ? "ring-2 ring-[#BF1E2D] border-transparent bg-red-50/20"
+                          : "border-slate-200 hover:border-slate-300 opacity-80 hover:opacity-100"
                           }`}
                         title={preset.label}
                       >
@@ -3471,7 +3461,7 @@ export default function AuthorProfileContent({
         </div>
       )}
 
-    
+
       {/* EDIT PROFESSIONAL TITLE MODAL */}
       {isEditingTitleModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 font-sans animate-in fade-in duration-150">
@@ -3507,11 +3497,10 @@ export default function AuthorProfileContent({
                   <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider">
                     Professional Title <span className="text-red-500">*</span>
                   </label>
-                  <span className={`text-[10px] font-semibold ${
-                    (editingTitleVal.trim() ? editingTitleVal.trim().split(/\s+/).filter(Boolean).length : 0) > 3
+                  <span className={`text-[10px] font-semibold ${(editingTitleVal.trim() ? editingTitleVal.trim().split(/\s+/).filter(Boolean).length : 0) > 3
                       ? "text-red-600 font-bold"
                       : "text-slate-400"
-                  }`}>
+                    }`}>
                     {editingTitleVal.trim() ? editingTitleVal.trim().split(/\s+/).filter(Boolean).length : 0} / 3 words
                   </span>
                 </div>
@@ -3558,7 +3547,7 @@ export default function AuthorProfileContent({
         </div>
       )}
 
-    
+
       {/* EDIT WRITER ACCOUNT TYPE MODAL */}
       {isEditingWriterTypeModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 font-sans animate-in fade-in duration-150">
@@ -3591,11 +3580,10 @@ export default function AuthorProfileContent({
                 {/* Staff Option */}
                 <label
                   onClick={() => setEditingWriterTypeVal("Staff")}
-                  className={`block p-3.5 rounded-xl border transition-all cursor-pointer ${
-                    editingWriterTypeVal === "Staff"
+                  className={`block p-3.5 rounded-xl border transition-all cursor-pointer ${editingWriterTypeVal === "Staff"
                       ? "border-[#BF1E2D] bg-red-50/20 ring-1 ring-red-100"
                       : "border-slate-200 hover:border-slate-300 bg-white"
-                  }`}
+                    }`}
                 >
                   <div className="flex items-start gap-3">
                     <input
@@ -3613,7 +3601,7 @@ export default function AuthorProfileContent({
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 mt-1 leading-normal">
-                        Full editorial staff. Can submit articles anytime with unlimited publishing freedom.
+                        Editorial staff. Can submit articles anytime and account will not get suspended.
                       </p>
                     </div>
                   </div>
@@ -3622,11 +3610,10 @@ export default function AuthorProfileContent({
                 {/* Contributor Option */}
                 <label
                   onClick={() => setEditingWriterTypeVal("Contributor")}
-                  className={`block p-3.5 rounded-xl border transition-all cursor-pointer ${
-                    editingWriterTypeVal === "Contributor"
+                  className={`block p-3.5 rounded-xl border transition-all cursor-pointer ${editingWriterTypeVal === "Contributor"
                       ? "border-[#BF1E2D] bg-red-50/20 ring-1 ring-red-100"
                       : "border-slate-200 hover:border-slate-300 bg-white"
-                  }`}
+                    }`}
                 >
                   <div className="flex items-start gap-3">
                     <input
@@ -3640,11 +3627,11 @@ export default function AuthorProfileContent({
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-bold text-slate-900">Contributor</span>
                         <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
-                          20 articles / month
+                          5 articles / week
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-600 mt-1 leading-normal">
-                        Contributors must submit <strong>20 articles per month</strong> (5 articles per week). Required to maintain account standing, otherwise account may be suspended/banned.
+                        Contributors must submit <strong>5 articles per week</strong>. Otherwise, the account will be placed <strong>on hold</strong> and cannot submit articles.
                       </p>
                     </div>
                   </div>
