@@ -10,7 +10,7 @@ import { dispatchPageDataReady } from "@/components/GlobalPageLoader";
 
 export default function HeroSection() {
   const [currentSlide, setCurrentSlide] = useState(0);
-  const isPaused = useRef(false);
+  const [isHovered, setIsHovered] = useState(false);
   // Track whether we have completed at least one full data processing cycle
   // after the server fetch resolved. Used to gate the dispatchPageDataReady call
   // so the skeleton only dismisses once all derived states are computed.
@@ -199,16 +199,32 @@ export default function HeroSection() {
     setCurrentSlide((prev) => (prev === allCarouselArticles.length - 1 ? 0 : prev + 1));
   };
 
-  // Auto-play: advance every 3 seconds, pause on hover
+  // Preload carousel images so switching slides is instant without image-load delay
   useEffect(() => {
-    if (allCarouselArticles.length <= 1) return;
-    const timer = setInterval(() => {
-      if (!isPaused.current) {
-        setCurrentSlide((prev) => (prev === allCarouselArticles.length - 1 ? 0 : prev + 1));
+    if (typeof window === "undefined" || allCarouselArticles.length === 0) return;
+    allCarouselArticles.forEach((item) => {
+      if (item?.image) {
+        const img = new window.Image();
+        img.src = item.image;
       }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [allCarouselArticles.length]);
+    });
+  }, [allCarouselArticles]);
+
+  // Keep currentSlide within bounds if article list updates
+  useEffect(() => {
+    if (allCarouselArticles.length > 0 && currentSlide >= allCarouselArticles.length) {
+      setCurrentSlide(0);
+    }
+  }, [allCarouselArticles.length, currentSlide]);
+
+  // Auto-play: consistent 5 seconds per slide, resetting cleanly on every manual slide change
+  useEffect(() => {
+    if (loading || allCarouselArticles.length <= 1 || isHovered) return;
+    const timer = setTimeout(() => {
+      setCurrentSlide((prev) => (prev >= allCarouselArticles.length - 1 ? 0 : prev + 1));
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [currentSlide, allCarouselArticles.length, isHovered, loading]);
 
   if (allCarouselArticles.length === 0) {
     return null;
@@ -238,8 +254,12 @@ export default function HeroSection() {
         {/* LEFT CARD: FEATURED ARTICLE CAROUSEL (~67% GRID WIDTH, FIXED HEIGHT FOR EXACT SAME IMAGE SIZE) */}
         <div
           className="lg:col-span-8 bg-white border border-gray-200 rounded-none flex flex-col lg:flex-row items-stretch min-h-[320px] h-auto lg:h-[355px] xl:h-[370px] overflow-hidden"
-          onMouseEnter={() => { isPaused.current = true; }}
-          onMouseLeave={() => { isPaused.current = false; }}
+          onPointerEnter={(e) => {
+            if (e.pointerType === "mouse") setIsHovered(true);
+          }}
+          onPointerLeave={(e) => {
+            if (e.pointerType === "mouse") setIsHovered(false);
+          }}
         >
           
           {/* WIDESCREEN RECTANGLE IMAGE (Exact Same Size & Aspect Ratio Across All Slides) */}
